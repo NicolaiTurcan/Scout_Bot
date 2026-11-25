@@ -5,7 +5,7 @@ The store depends only on the ``Embedder`` function type; fastembed is imported 
 inside ``fastembed_embedder()``, so tests can use a fake embedder with no model download.
 """
 import sqlite3
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Protocol
 
@@ -24,6 +24,10 @@ DEFAULT_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"  # 384 dimensions, ONNX, no P
 DEFAULT_CHUNK_SIZE = 60  # Words per chunk.
 DEFAULT_CHUNK_OVERLAP = 15  # Words shared by consecutive chunks.
 
+#: Top cosine score below which retrieval counts as a miss. Tuned for bge-small on
+#: sample_tickets.json: off-topic questions peak at ~0.66, on-topic ones score 0.70+.
+LOW_CONFIDENCE = 0.7
+
 
 class Chunk(NamedTuple):
     """A window of a document, tagged with its source file and position for citing."""
@@ -40,6 +44,23 @@ class Hit(NamedTuple):
     ordinal: int
     text: str
     score: float
+
+
+def format_passages(passages: Iterable[Hit | dict]) -> str:
+    """Render retrieved passages as ``[source] text`` lines for a prompt.
+
+    Args:
+        passages: ``Hit`` objects or dicts with ``source`` and ``text`` keys.
+
+    Returns:
+        One line per passage joined by newlines; ``""`` when there are none.
+    """
+    lines = []
+    for passage in passages:
+        # State keeps passages as dicts (checkpointer-friendly); search returns Hits.
+        item = passage if isinstance(passage, dict) else passage._asdict()
+        lines.append(f"[{item['source']}] {item['text']}")
+    return "\n".join(lines)
 
 
 class KnowledgeStore(Protocol):
@@ -191,7 +212,8 @@ class KnowledgeBase:
         """
         self._embed = embedder
         self.path = str(path)
-        self._conn = sqlite3.connect(self.path)
+        # LangGraph runs nodes on worker threads, so the connection must cross threads.
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
         self._conn.execute(_SCHEMA)
         self._conn.commit()
 

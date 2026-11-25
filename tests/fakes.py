@@ -82,3 +82,43 @@ def keyword_embedder(texts):
         words = re.findall(r"[a-z]+", text.lower())
         vectors.append(np.array([words.count(term) for term in VOCAB], dtype=np.float32))
     return vectors
+
+
+#: Text every faked streamed draft returns unless a test configures another.
+DRAFT_TEXT = "Thanks for reaching out. A teammate will follow up shortly."
+
+
+class FakeStream:
+    """Stands in for ``client.messages.stream(...)``: a context manager with ``text_stream``."""
+
+    def __init__(self, text):
+        # Stream word by word, so callbacks see several chunks that join back to ``text``.
+        words = text.split(" ")
+        self.text_stream = [word + " " for word in words[:-1]] + words[-1:]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+#: Tiny corpus for the fake knowledge base: one on-topic document per VOCAB topic.
+FAKE_DOCS = {
+    "refunds.md": "A refund is issued within five business days. A refund to a bank can take longer.",
+    "shipping.md": "Shipping is free over fifty euros. Express shipping arrives next day.",
+    "warranty.md": "The warranty covers defects for two years after purchase.",
+}
+
+
+def fake_knowledge_base():
+    """Build an in-memory knowledge base over ``FAKE_DOCS`` with ``keyword_embedder``.
+
+    Returns:
+        A seeded ``KnowledgeBase``; nothing is downloaded.
+    """
+    from scoutbot.knowledge import KnowledgeBase
+
+    kb = KnowledgeBase(keyword_embedder)
+    kb.build(FAKE_DOCS)
+    return kb

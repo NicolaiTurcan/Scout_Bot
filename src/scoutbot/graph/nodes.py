@@ -13,12 +13,14 @@ ids, the state update and interrupts on an OpenTelemetry span. Nodes therefore c
 ``print()`` or logging calls.
 """
 import json
-from collections.abc import Callable
+import threading
 
 from langgraph.types import StreamWriter, interrupt
 
+from .. import config
 from ..classifier import triage
-from ..knowledge import KnowledgeStore
+from ..core import stream_reply
+from ..knowledge import LOW_CONFIDENCE, KnowledgeStore, format_passages
 from ..observability import traced_node
 from ..schema import Priority
 from ..tools import look_up_customer
@@ -26,8 +28,9 @@ from .state import TicketState
 
 # Node names, shared by the nodes (in progress events), the router and the graph builder.
 LOOK_UP_CUSTOMER = "look_up_customer"
-RETRIEVE_POLICIES = "retrieve_policies"
 TRIAGE_TICKET = "triage_ticket"
+RETRIEVE_KNOWLEDGE = "retrieve_knowledge"
+DRAFT_REPLY = "draft_reply"
 ESCALATE_TICKET = "escalate_ticket"
 AUTO_RESOLVE = "auto_resolve"
 
@@ -35,36 +38,53 @@ ESCALATION_QUESTION = (
     "Please review this high-priority ticket and provide a resolution decision."
 )
 
+#: Passages retrieved per search.
+RETRIEVAL_K = 3
+
 
 def noop_writer(_: dict) -> None:
     """Default ``StreamWriter`` that discards events, for calling nodes outside a graph."""
     return None  # noqa: RET501
 
 
-#: Passages scoring below this are dropped. Tuned on sample_tickets.json with bge-small:
-#: unrelated tickets (CSV export) peak at ~0.66, related passages score 0.70+.
-MIN_POLICY_SCORE = 0.7
+# --- Process-wide knowledge base (lazy, so importing the graph never loads a model) -------
+
+_default_kb: KnowledgeStore | None = None
+_default_kb_lock = threading.Lock()
+
+
+def default_knowledge_base() -> KnowledgeStore:
+    """Return the shared DuckDB knowledge base, building and indexing it on first use.
+
+    Returns:
+        The process-wide store; tests replace ``_default_kb`` with a fake.
+    """
+    global _default_kb
+    with _default_kb_lock:
+        if _default_kb is None:
+            # Imported here: fastembed and DuckDB are only needed when no store is injected.
+            from ..duckdb_store import DuckDBKnowledgeBase
+            from ..knowledge import fastembed_embedder, load_corpus
+
+            store = DuckDBKnowledgeBase(fastembed_embedder(), config.DEFAULT_KNOWLEDGE_DUCKDB_PATH)
+            store.index(load_corpus())
+            _default_kb = store
+        return _default_kb
 
 
 def _ticket_with_customer(state: TicketState) -> str:
-    """Fold the customer record and any retrieved policies into the text :func:`triage` sees.
+    """Fold the customer record into the text :func:`triage` sees.
 
     Args:
-        state: State containing ``ticket_text``, ``customer`` and optionally ``policies``.
+        state: State containing ``ticket_text`` and ``customer``.
 
     Returns:
-        The ticket text, the customer record as sorted JSON, then cited policy passages.
+        The ticket text followed by the customer record as sorted JSON.
     """
-    text = (
+    return (
         f"{state['ticket_text']}\n\n"
         f"Customer record: {json.dumps(state['customer'], sort_keys=True)}"
     )
-    if state.get("policies"):
-        passages = "\n".join(
-            f"[{p['source']}#{p['ordinal']}] {p['text']}" for p in state["policies"]
-        )
-        text += f"\n\nRelevant policy passages:\n{passages}"
-    return text
 
 
 @traced_node(LOOK_UP_CUSTOMER)
@@ -91,39 +111,6 @@ def look_up_customer_node(state: TicketState, writer: StreamWriter = noop_writer
         "customer": record,
         "notes": [f"looked up {state['customer_id']}: {outcome}"],
     }
-
-
-def make_retrieve_policies_node(
-    knowledge_base: KnowledgeStore, k: int = 3, min_score: float = MIN_POLICY_SCORE
-) -> Callable[..., dict]:
-    """Build a node that searches the knowledge base with the ticket text.
-
-    Args:
-        knowledge_base: Store to search.
-        k: Maximum passages to retrieve.
-        min_score: Passages scoring below this are dropped.
-
-    Returns:
-        A node function returning ``policies`` and one ``notes`` entry.
-    """
-
-    @traced_node(RETRIEVE_POLICIES)
-    def retrieve_policies_node(state: TicketState, writer: StreamWriter = noop_writer) -> dict:
-        writer(
-            {
-                "node": RETRIEVE_POLICIES,
-                "status": "searching knowledge base",
-                "ticket_id": state["ticket_id"],
-            }
-        )
-        hits = [h for h in knowledge_base.search(state["ticket_text"], k=k) if h.score >= min_score]
-        cited = ", ".join(f"{h.source}#{h.ordinal} ({h.score:.2f})" for h in hits) or "none"
-        return {
-            "policies": [hit._asdict() for hit in hits],
-            "notes": [f"retrieved policies: {cited}"],
-        }
-
-    return retrieve_policies_node
 
 
 @traced_node(TRIAGE_TICKET)
@@ -154,11 +141,69 @@ def triage_ticket_node(state: TicketState, writer: StreamWriter = noop_writer) -
     }
 
 
+@traced_node(RETRIEVE_KNOWLEDGE)
+def retrieve_knowledge_node(
+    state: TicketState,
+    kb: KnowledgeStore | None = None,
+    writer: StreamWriter = noop_writer,
+) -> dict:
+    """Search the knowledge base with the ticket text and record the top passages.
+
+    Args:
+        state: Current state; ``ticket_text`` is read.
+        kb: Store to search; ``None`` uses :func:`default_knowledge_base`.
+        writer: Stream writer for custom progress events.
+
+    Returns:
+        Update with ``retrieved`` (passages as dicts, best first) and one ``notes`` entry.
+    """
+    writer(
+        {
+            "node": RETRIEVE_KNOWLEDGE,
+            "status": "searching knowledge base",
+            "ticket_id": state["ticket_id"],
+        }
+    )
+    store = kb if kb is not None else default_knowledge_base()
+    hits = store.search(state["ticket_text"], k=RETRIEVAL_K)
+    best = hits[0].score if hits else 0.0
+    cited = ", ".join(f"{h.source}#{h.ordinal} ({h.score:.2f})" for h in hits) or "none"
+    note = f"retrieved: {cited}"
+    if best < LOW_CONFIDENCE:
+        note += f"; low confidence (best {best:.2f} < {LOW_CONFIDENCE})"
+    return {
+        "retrieved": [hit._asdict() for hit in hits],
+        "notes": [note],
+    }
+
+
+@traced_node(DRAFT_REPLY)
+def draft_reply_node(state: TicketState, writer: StreamWriter = noop_writer) -> dict:
+    """Stream a reply draft grounded in the retrieved passages, emitting each text chunk.
+
+    Args:
+        state: Current state; ``ticket_text`` and ``retrieved`` are read.
+        writer: Stream writer; receives a progress event, then one event per text chunk.
+
+    Returns:
+        Update with ``draft`` and one ``notes`` entry.
+    """
+    writer({"node": DRAFT_REPLY, "status": "drafting reply", "ticket_id": state["ticket_id"]})
+    knowledge = format_passages(state.get("retrieved", []))
+    draft = stream_reply(
+        state["ticket_text"],
+        on_text=lambda text: writer({"node": DRAFT_REPLY, "text": text}),
+        knowledge=knowledge,
+    )
+    mode = "grounded" if knowledge else "ungrounded"
+    return {"draft": draft, "notes": [f"drafted {mode} reply ({len(draft)} chars)"]}
+
+
 def route_after_triage(state: TicketState) -> str:
     """Pure router: send high-priority tickets to a human, handle everything else.
 
     Args:
-        state: State after triage.
+        state: State after drafting (triage is read).
 
     Returns:
         :data:`ESCALATE_TICKET` for high priority, otherwise :data:`AUTO_RESOLVE`.
@@ -176,7 +221,7 @@ def escalate_ticket_node(state: TicketState, writer: StreamWriter = noop_writer)
     returns the value passed to ``Command(resume=...)``.
 
     Args:
-        state: State after triage.
+        state: State after drafting.
         writer: Stream writer for custom progress events.
 
     Returns:
@@ -197,7 +242,9 @@ def escalate_ticket_node(state: TicketState, writer: StreamWriter = noop_writer)
             "ticket_text": state["ticket_text"],
             "customer": state["customer"],
             "triage": state["triage"],
-            "policies": state.get("policies", []),
+            # The reviewer sees the draft and what it was based on.
+            "draft": state.get("draft", ""),
+            "retrieved": state.get("retrieved", []),
             "question": ESCALATION_QUESTION,
         }
     )
@@ -212,7 +259,7 @@ def auto_resolve_node(state: TicketState, writer: StreamWriter = noop_writer) ->
     """Terminal node for non-urgent tickets: record that ScoutBot handled it.
 
     Args:
-        state: State after triage.
+        state: State after drafting.
         writer: Stream writer for custom progress events.
 
     Returns:

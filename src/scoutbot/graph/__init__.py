@@ -16,8 +16,10 @@ from .builder import (
 from .checkpoint import make_sqlite_saver
 from .nodes import (
     auto_resolve_node,
+    draft_reply_node,
     escalate_ticket_node,
     look_up_customer_node,
+    retrieve_knowledge_node,
     route_after_triage,
     triage_ticket_node,
 )
@@ -29,11 +31,13 @@ __all__ = [
     "auto_resolve_node",
     "build_ticket_graph",
     "checkpoint_history",
+    "draft_reply_node",
     "escalate_ticket_node",
     "initial_state",
     "look_up_customer_node",
     "make_sqlite_saver",
     "pending_interrupt",
+    "retrieve_knowledge_node",
     "route_after_triage",
     "run_ticket_graph",
     "thread_config",

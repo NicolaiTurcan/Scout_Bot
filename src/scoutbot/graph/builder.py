@@ -2,11 +2,11 @@
 
 Topology::
 
-    START -> look_up_customer -> [retrieve_policies] -> triage_ticket -+-> escalate_ticket -> END
-                                                                       +-> auto_resolve    -> END
-
-``retrieve_policies`` is added only when a knowledge base is passed in.
+    START -> look_up_customer -> triage_ticket -> retrieve_knowledge -> draft_reply
+          -+-> escalate_ticket -> END   (high priority)
+           +-> auto_resolve    -> END   (otherwise)
 """
+import functools
 from typing import Any
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
@@ -16,14 +16,16 @@ from langgraph.graph.state import CompiledStateGraph
 from ..knowledge import KnowledgeStore
 from .nodes import (
     AUTO_RESOLVE,
+    DRAFT_REPLY,
     ESCALATE_TICKET,
     LOOK_UP_CUSTOMER,
-    RETRIEVE_POLICIES,
+    RETRIEVE_KNOWLEDGE,
     TRIAGE_TICKET,
     auto_resolve_node,
+    draft_reply_node,
     escalate_ticket_node,
     look_up_customer_node,
-    make_retrieve_policies_node,
+    retrieve_knowledge_node,
     route_after_triage,
     triage_ticket_node,
 )
@@ -37,12 +39,11 @@ def build_ticket_graph(
     checkpointer: BaseCheckpointSaver | None = None,
     knowledge_base: KnowledgeStore | None = None,
 ) -> CompiledStateGraph:
-    """Wire nodes and conditional edges, then compile the graph.
+    """Wire nodes and edges, then compile the graph.
 
     Args:
-        checkpointer: Optional checkpointer. Required to resume after ``interrupt()`` or
-            to inspect state with ``get_state()``.
-        knowledge_base: Optional store; if given, policies are retrieved before triage.
+        checkpointer: Optional checkpointer; needed to resume after ``interrupt()``.
+        knowledge_base: Store to search; ``None`` uses the lazy process-wide default.
 
     Returns:
         The compiled graph.
@@ -50,18 +51,18 @@ def build_ticket_graph(
     builder = StateGraph(TicketState)
     builder.add_node(LOOK_UP_CUSTOMER, look_up_customer_node)
     builder.add_node(TRIAGE_TICKET, triage_ticket_node)
+    # The store is injected like a dependency, so tests can pass a fake-embedder store.
+    builder.add_node(RETRIEVE_KNOWLEDGE, functools.partial(retrieve_knowledge_node, kb=knowledge_base))
+    builder.add_node(DRAFT_REPLY, draft_reply_node)
     builder.add_node(ESCALATE_TICKET, escalate_ticket_node)
     builder.add_node(AUTO_RESOLVE, auto_resolve_node)
 
     builder.add_edge(START, LOOK_UP_CUSTOMER)
-    if knowledge_base is None:
-        builder.add_edge(LOOK_UP_CUSTOMER, TRIAGE_TICKET)
-    else:
-        builder.add_node(RETRIEVE_POLICIES, make_retrieve_policies_node(knowledge_base))
-        builder.add_edge(LOOK_UP_CUSTOMER, RETRIEVE_POLICIES)
-        builder.add_edge(RETRIEVE_POLICIES, TRIAGE_TICKET)
+    builder.add_edge(LOOK_UP_CUSTOMER, TRIAGE_TICKET)
+    builder.add_edge(TRIAGE_TICKET, RETRIEVE_KNOWLEDGE)
+    builder.add_edge(RETRIEVE_KNOWLEDGE, DRAFT_REPLY)
     builder.add_conditional_edges(
-        TRIAGE_TICKET,
+        DRAFT_REPLY,
         route_after_triage,
         {ESCALATE_TICKET: ESCALATE_TICKET, AUTO_RESOLVE: AUTO_RESOLVE},
     )

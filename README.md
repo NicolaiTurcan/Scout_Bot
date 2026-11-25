@@ -15,7 +15,7 @@ ScoutBot offers two ways to process a ticket:
 | | **Ticket workflow** (LangGraph) | **Agent loop** (ReAct) |
 |---|---|---|
 | Control flow | Fixed, explicit graph | The model decides the next step |
-| Model calls | Exactly one (triage) | Up to `max_steps` turns (default 6) |
+| Model calls | Two: triage + a streamed, grounded draft | Up to `max_steps` turns (default 6) |
 | Human in the loop | Pauses on `interrupt()` for high-priority tickets and resumes later, even from another process | `escalate_to_human` tool asks for y/n approval |
 | Tools | Customer lookup + triage | Customer lookup, triage, escalation, `web_fetch`, `code_execution` |
 | Entry point | `run_graph.py`, `resume_demo.py` | `main.py` |
@@ -23,26 +23,29 @@ ScoutBot offers two ways to process a ticket:
 ### Ticket workflow
 
 ```
-START → look_up_customer → [retrieve_policies] → triage_ticket ─┬─ priority = high → escalate_ticket → END
-                                                                └─ otherwise       → auto_resolve    → END
+START → look_up_customer → triage_ticket → retrieve_knowledge → draft_reply ─┬─ priority = high → escalate_ticket → END
+                                                                             └─ otherwise       → auto_resolve    → END
 ```
 
 1. **look_up_customer** reads the account (plan, account age, recent refunds) from the mock
    customer database.
-2. **retrieve_policies** (only when a knowledge base is passed to `build_ticket_graph`)
-   searches the policy documents with the ticket text and keeps passages scoring at least
-   `MIN_POLICY_SCORE` (0.7).
-3. **triage_ticket** asks the model to classify the ticket together with the customer record.
-   The result is validated against a Pydantic schema:
-   Retrieved policies are appended to the prompt as cited passages (`[refunds.md#1] ...`).
-   `category` (billing / technical / account / other), `priority` (low / medium / high) and
-   `suggested_owner`. An invalid reply is retried once and then raises `TriageError`, so
-   ScoutBot never silently guesses.
-4. **auto_resolve** marks low- and medium-priority tickets as handled.
-5. **escalate_ticket** pauses the graph for high-priority tickets and waits for a human
-   decision; the interrupt payload includes the retrieved policies. With a checkpointer the paused run is saved, so the decision can arrive later
-   from another process. On resume, the first two nodes are **not** re-run (no extra model
-   calls); only `escalate_ticket` runs again, and `interrupt()` returns the human's answer.
+2. **triage_ticket** asks the model to classify the ticket together with the customer record.
+   The result is validated against a Pydantic schema: `category` (billing / technical /
+   account / other), `priority` (low / medium / high) and `suggested_owner`. An invalid reply
+   is retried once and then raises `TriageError`, so ScoutBot never silently guesses.
+3. **retrieve_knowledge** searches the policy documents with the ticket text and stores the
+   top passages in state as dicts. A best score under `LOW_CONFIDENCE` (0.7) is noted as a
+   miss. The store is injected (`build_ticket_graph(knowledge_base=...)`); without one, a
+   lazily built process-wide DuckDB store is used.
+4. **draft_reply** streams a reply with `core.stream_reply(..., knowledge=...)`. With
+   passages it answers only from them, cites `[source]`, and says a teammate will follow up
+   when they do not cover the question. Each text chunk is emitted as a custom event.
+5. **auto_resolve** marks low- and medium-priority tickets as handled.
+6. **escalate_ticket** pauses the graph for high-priority tickets and waits for a human
+   decision; the interrupt payload includes the draft and the passages it was based on. With
+   a checkpointer the paused run is saved, so the decision can arrive later from another
+   process. On resume, earlier nodes are **not** re-run (no extra model calls); only
+   `escalate_ticket` runs again, and `interrupt()` returns the human's answer.
 
 While running, each node emits a progress event (`stream_mode="custom"`) before its state
 update (`stream_mode="updates"`).
@@ -342,6 +345,7 @@ check) and `tests/test_graph_knowledge.py` the graph with a fake knowledge base.
 ├── main.py                # demo: ReAct agent loop + telemetry summary
 ├── run_graph.py           # demo: stream the workflow over all sample tickets
 ├── resume_demo.py         # demo: pause/resume across processes (SQLite) + checkpoint history
+├── run_rag.py             # demo: grounded, cited replies (and a decline) through the graph
 ├── run_retrieve.py        # demo: index knowledge_base/ into SQLite and retrieve passages
 ├── compare_chunking.py    # experiment: chunk size/overlap vs. retrieval quality (DuckDB)
 ├── explore_duckdb.py      # experiment: DuckDB vector types, HNSW, BM25, hybrid search

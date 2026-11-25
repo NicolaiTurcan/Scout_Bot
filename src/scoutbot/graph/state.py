@@ -3,13 +3,7 @@ import operator
 from typing import Annotated, Optional, TypedDict
 
 
-class _OptionalTicketFields(TypedDict, total=False):
-    """Fields written only when the graph has a knowledge base."""
-
-    policies: list[dict]  # Retrieved passages: source, ordinal, text, score.
-
-
-class TicketState(_OptionalTicketFields):
+class TicketState(TypedDict):
     """Everything one ticket run accumulates, declared once, in one place.
 
     Plain fields are *replaced* by each node update. ``notes`` uses ``operator.add`` as its
@@ -21,6 +15,8 @@ class TicketState(_OptionalTicketFields):
     customer_id: str
     customer: dict
     triage: dict
+    retrieved: list[dict]  # Passages as dicts (source, ordinal, text, score) for checkpointing.
+    draft: str
     outcome: str
     notes: Annotated[list[str], operator.add]
 
@@ -44,6 +40,8 @@ def initial_state(
         "customer_id": customer_id,
         "customer": {},
         "triage": {},
+        "retrieved": [],
+        "draft": "",
         "outcome": "",
         "notes": [],
     }

@@ -1,30 +1,52 @@
 """Shared pytest fixtures.
 
 Every test runs offline: the Anthropic SDK boundary (``scoutbot.llm.get_client``) is
-patched, so no API key or network access is needed. Production code stays simple and
-direct; only the tests reach in and replace that single boundary.
+patched, and the graph's process-wide knowledge base is a keyword-embedder fake, so no API
+key, network access or model download is needed.
 """
 from unittest.mock import patch
 
 import pytest
+from fakes import DRAFT_TEXT, FakeStream, fake_knowledge_base
+
+from scoutbot.graph import nodes
 
 
 @pytest.fixture
-def messages_create():
-    """Patch the SDK boundary and return the fake ``client.messages.create`` mock.
-
-    Configure it with ``.return_value`` / ``.side_effect`` and inspect it with
-    ``.call_count`` / ``.call_args``.
-    """
+def fake_client():
+    """Patch the SDK boundary and return the fake client; streamed drafts return ``DRAFT_TEXT``."""
     with patch("scoutbot.llm.get_client") as get_client:
-        yield get_client.return_value.messages.create
+        client = get_client.return_value
+        client.messages.stream.side_effect = lambda **_: FakeStream(DRAFT_TEXT)
+        yield client
+
+
+@pytest.fixture
+def messages_create(fake_client):
+    """Return the fake ``client.messages.create`` mock (configure ``.return_value``)."""
+    return fake_client.messages.create
+
+
+@pytest.fixture
+def messages_stream(fake_client):
+    """Return the fake ``client.messages.stream`` mock (inspect ``.call_args``)."""
+    return fake_client.messages.stream
 
 
 @pytest.fixture(autouse=True)
 def _no_real_client():
-    """Fail loudly if any test reaches the real SDK without using ``messages_create``."""
+    """Fail loudly if any test reaches the real SDK without using ``fake_client``."""
     def _refuse():
         raise AssertionError("Test tried to create a real Anthropic client.")
 
     with patch("scoutbot.llm.get_client", side_effect=_refuse):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _fake_default_knowledge_base(monkeypatch):
+    """Point the graph's lazy process-wide store at a fake, so no embedding model loads."""
+    kb = fake_knowledge_base()
+    monkeypatch.setattr(nodes, "_default_kb", kb)
+    yield kb
+    kb.close()

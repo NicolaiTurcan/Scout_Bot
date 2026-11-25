@@ -3,7 +3,7 @@ import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from fakes import HIGH_TRIAGE, LOW_TRIAGE, triage_response
+from fakes import DRAFT_TEXT, HIGH_TRIAGE, LOW_TRIAGE, triage_response
 from scoutbot.graph import (
     TicketState,
     auto_resolve_node,
@@ -27,6 +27,8 @@ def test_initial_state_has_empty_outputs():
         "customer_id": "1001",
         "customer": {},
         "triage": {},
+        "retrieved": [],
+        "draft": "",
         "outcome": "",
         "notes": [],
     }
@@ -120,7 +122,7 @@ def test_graph_routes_low_priority_to_auto_resolve(messages_create):
     assert final["notes"][-1] == "resolved automatically by ScoutBot"
 
 
-def test_notes_accumulate_across_all_three_nodes(messages_create):
+def test_notes_accumulate_across_all_nodes(messages_create):
     """`notes` uses `operator.add`, so each visited node appends to the list."""
     messages_create.return_value = triage_response(HIGH_TRIAGE)
     graph = build_ticket_graph(checkpointer=InMemorySaver())
@@ -132,6 +134,11 @@ def test_notes_accumulate_across_all_three_nodes(messages_create):
     assert final["notes"] == [
         "looked up 1001: found",
         "triaged as billing/high",
+        (
+            "retrieved: refunds.md#0 (0.00), shipping.md#0 (0.00), warranty.md#0 (0.00); "
+            "low confidence (best 0.00 < 0.7)"
+        ),
+        f"drafted grounded reply ({len(DRAFT_TEXT)} chars)",
         "escalated and resolved by human: approved",
     ]
 
@@ -179,7 +186,13 @@ def test_streaming_yields_one_update_per_node_in_order(messages_create):
         for name in chunk
         if name != "__interrupt__"
     ]
-    assert visited == ["look_up_customer", "triage_ticket", "escalate_ticket"]
+    assert visited == [
+        "look_up_customer",
+        "triage_ticket",
+        "retrieve_knowledge",
+        "draft_reply",
+        "escalate_ticket",
+    ]
     assert set(first_chunks[0]["look_up_customer"]) == {"customer", "notes"}
     assert set(first_chunks[1]["triage_ticket"]) == {"triage", "notes"}
     assert set(resumed_chunks[-1]["escalate_ticket"]) == {"outcome", "notes"}
@@ -254,7 +267,7 @@ def test_sqlite_checkpoint_resumes_and_handles_interrupt_without_rerunning_triag
             break
 
     assert messages_create.call_count == 1
-    assert graph1.get_state(config).next == ("escalate_ticket",)
+    assert graph1.get_state(config).next == ("retrieve_knowledge",)
 
     # Process 2: recovers from the crash, runs escalate_ticket, and pauses at interrupt().
     graph2 = build_ticket_graph(checkpointer=make_sqlite_saver(db_path))
