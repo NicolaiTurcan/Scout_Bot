@@ -24,15 +24,17 @@ def test_retrieve_node_writes_dicts_and_ranks_on_topic_passage_first():
     assert all(isinstance(passage, dict) for passage in update["retrieved"])
     assert update["retrieved"][0]["source"] == "refunds.md"
     assert update["retrieved"][0]["score"] > LOW_CONFIDENCE
-    assert "low confidence" not in update["notes"][0]
 
 
-def test_retrieve_node_flags_a_low_score_query():
+def test_retrieve_node_searches_the_query_not_the_raw_ticket():
     kb = fake_knowledge_base()
+    state = initial_state("This is the third time I ask!!!", "1001")
+    state["search_query"] = "warranty"
+    state["retrieved"] = [{"source": "old.md", "ordinal": 0, "text": "stale", "score": 0.1}]
 
-    update = retrieve_knowledge_node(initial_state("Can I change my username?", "1001"), kb=kb)
+    update = retrieve_knowledge_node(state, kb=kb)
 
-    assert update["notes"][0].endswith("low confidence (best 0.00 < 0.7)")
+    assert update["retrieved"][0]["source"] == "warranty.md"  # Previous attempt overwritten.
 
 
 def test_retrieve_node_defaults_to_the_process_wide_store(_fake_default_knowledge_base):
@@ -80,7 +82,9 @@ def test_graph_retrieves_between_triage_and_draft(messages_create, messages_stre
     assert visited == [
         "look_up_customer",
         "triage_ticket",
+        "formulate_query",
         "retrieve_knowledge",
+        "critique_retrieval",  # Echo query "Refund days?" hits on the first try.
         "draft_reply",
         "auto_resolve",
     ]

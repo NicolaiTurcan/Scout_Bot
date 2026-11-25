@@ -27,6 +27,8 @@ DEFAULT_CHUNK_OVERLAP = 15  # Words shared by consecutive chunks.
 #: Top cosine score below which retrieval counts as a miss. Tuned for bge-small on
 #: sample_tickets.json: off-topic questions peak at ~0.66, on-topic ones score 0.70+.
 LOW_CONFIDENCE = 0.7
+#: Searches allowed per ticket (first query + rewords) before drafting a decline.
+MAX_RETRIEVAL_ATTEMPTS = 3
 
 
 class Chunk(NamedTuple):

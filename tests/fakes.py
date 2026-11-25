@@ -105,7 +105,7 @@ class FakeStream:
 
 #: Tiny corpus for the fake knowledge base: one on-topic document per VOCAB topic.
 FAKE_DOCS = {
-    "refunds.md": "A refund is issued within five business days. A refund to a bank can take longer.",
+    "refunds.md": "A refund is issued within five business days. A refund to a bank takes longer.",
     "shipping.md": "Shipping is free over fifty euros. Express shipping arrives next day.",
     "warranty.md": "The warranty covers defects for two years after purchase.",
 }
@@ -122,3 +122,23 @@ def fake_knowledge_base():
     kb = KnowledgeBase(keyword_embedder)
     kb.build(FAKE_DOCS)
     return kb
+
+
+def echo_formulate(ticket_text, tried_queries=(), weak_passages=""):
+    """Offline stand-in for ``formulate_query``: the query is the ticket text itself."""
+    return ticket_text
+
+
+class ScriptedFormulate:
+    """Offline query writer that returns a scripted query per attempt and records its calls."""
+
+    def __init__(self, queries):
+        self.queries = list(queries)
+        self.calls = []
+
+    def __call__(self, ticket_text, tried_queries=(), weak_passages=""):
+        """Record the call and return the next scripted query (the last one repeats)."""
+        self.calls.append(
+            {"ticket": ticket_text, "tried": list(tried_queries), "weak": weak_passages}
+        )
+        return self.queries[min(len(self.calls), len(self.queries)) - 1]

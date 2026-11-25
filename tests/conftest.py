@@ -1,13 +1,13 @@
 """Shared pytest fixtures.
 
 Every test runs offline: the Anthropic SDK boundary (``scoutbot.llm.get_client``) is
-patched, and the graph's process-wide knowledge base is a keyword-embedder fake, so no API
-key, network access or model download is needed.
+patched, the graph's process-wide knowledge base is a keyword-embedder fake, and the graph's
+query writer is an echo fake, so no API key, network access or model download is needed.
 """
 from unittest.mock import patch
 
 import pytest
-from fakes import DRAFT_TEXT, FakeStream, fake_knowledge_base
+from fakes import DRAFT_TEXT, FakeStream, echo_formulate, fake_knowledge_base
 
 from scoutbot.graph import nodes
 
@@ -50,3 +50,9 @@ def _fake_default_knowledge_base(monkeypatch):
     monkeypatch.setattr(nodes, "_default_kb", kb)
     yield kb
     kb.close()
+
+
+@pytest.fixture(autouse=True)
+def _echo_formulate(monkeypatch):
+    """Replace the graph's default query writer, so triage stays the only messages.create call."""
+    monkeypatch.setattr(nodes, "formulate_query", echo_formulate)

@@ -14,13 +14,19 @@ ids, the state update and interrupts on an OpenTelemetry span. Nodes therefore c
 """
 import json
 import threading
+from collections.abc import Callable, Sequence
 
 from langgraph.types import StreamWriter, interrupt
 
 from .. import config
 from ..classifier import triage
-from ..core import stream_reply
-from ..knowledge import LOW_CONFIDENCE, KnowledgeStore, format_passages
+from ..core import formulate_query, stream_reply
+from ..knowledge import (
+    LOW_CONFIDENCE,
+    MAX_RETRIEVAL_ATTEMPTS,
+    KnowledgeStore,
+    format_passages,
+)
 from ..observability import traced_node
 from ..schema import Priority
 from ..tools import look_up_customer
@@ -29,8 +35,12 @@ from .state import TicketState
 # Node names, shared by the nodes (in progress events), the router and the graph builder.
 LOOK_UP_CUSTOMER = "look_up_customer"
 TRIAGE_TICKET = "triage_ticket"
+FORMULATE_QUERY = "formulate_query"
 RETRIEVE_KNOWLEDGE = "retrieve_knowledge"
+CRITIQUE_RETRIEVAL = "critique_retrieval"
 DRAFT_REPLY = "draft_reply"
+#: Router label for the back-edge critique_retrieval -> formulate_query.
+REFORMULATE = "reformulate"
 ESCALATE_TICKET = "escalate_ticket"
 AUTO_RESOLVE = "auto_resolve"
 
@@ -40,6 +50,9 @@ ESCALATION_QUESTION = (
 
 #: Passages retrieved per search.
 RETRIEVAL_K = 3
+
+#: Same signature as :func:`scoutbot.core.formulate_query`; injected so tests stay offline.
+Formulator = Callable[..., str]
 
 
 def noop_writer(_: dict) -> None:
@@ -141,21 +154,58 @@ def triage_ticket_node(state: TicketState, writer: StreamWriter = noop_writer) -
     }
 
 
+@traced_node(FORMULATE_QUERY)
+def formulate_query_node(
+    state: TicketState,
+    formulate: Formulator | None = None,
+    writer: StreamWriter = noop_writer,
+) -> dict:
+    """Write the next search query: an opening one, or a reword after a weak search.
+
+    Args:
+        state: Current state; ``ticket_text``, ``tried_queries`` and ``retrieved`` are read.
+        formulate: Query writer; ``None`` uses :func:`scoutbot.core.formulate_query`.
+        writer: Stream writer for custom progress events.
+
+    Returns:
+        Update with ``search_query``, the query appended to ``tried_queries``, and a note.
+    """
+    tried: Sequence[str] = state.get("tried_queries", [])
+    attempt = len(tried) + 1
+    writer({"node": FORMULATE_QUERY, "status": "writing search query", "attempt": attempt})
+    # Resolved at call time (not as a default argument), so tests can patch the module global.
+    write_query = formulate if formulate is not None else formulate_query
+    if tried:
+        # Reword pass: show the model what failed and what it found, so it moves away from it.
+        query = write_query(
+            state["ticket_text"],
+            tried_queries=list(tried),
+            weak_passages=format_passages(state.get("retrieved", [])),
+        )
+    else:
+        query = write_query(state["ticket_text"])
+    return {
+        "search_query": query,
+        "tried_queries": [query],
+        "notes": [f"search query {attempt}/{MAX_RETRIEVAL_ATTEMPTS}: {query!r}"],
+    }
+
+
 @traced_node(RETRIEVE_KNOWLEDGE)
 def retrieve_knowledge_node(
     state: TicketState,
     kb: KnowledgeStore | None = None,
     writer: StreamWriter = noop_writer,
 ) -> dict:
-    """Search the knowledge base with the ticket text and record the top passages.
+    """Search the knowledge base with the current query and record the top passages.
 
     Args:
-        state: Current state; ``ticket_text`` is read.
+        state: Current state; ``search_query`` is read (falls back to ``ticket_text``).
         kb: Store to search; ``None`` uses :func:`default_knowledge_base`.
         writer: Stream writer for custom progress events.
 
     Returns:
-        Update with ``retrieved`` (passages as dicts, best first) and one ``notes`` entry.
+        Update replacing ``retrieved`` (passages as dicts, best first), plus one note.
     """
     writer(
         {
@@ -164,17 +214,60 @@ def retrieve_knowledge_node(
             "ticket_id": state["ticket_id"],
         }
     )
+    query = state.get("search_query") or state["ticket_text"]
     store = kb if kb is not None else default_knowledge_base()
-    hits = store.search(state["ticket_text"], k=RETRIEVAL_K)
-    best = hits[0].score if hits else 0.0
+    hits = store.search(query, k=RETRIEVAL_K)
     cited = ", ".join(f"{h.source}#{h.ordinal} ({h.score:.2f})" for h in hits) or "none"
-    note = f"retrieved: {cited}"
-    if best < LOW_CONFIDENCE:
-        note += f"; low confidence (best {best:.2f} < {LOW_CONFIDENCE})"
     return {
         "retrieved": [hit._asdict() for hit in hits],
-        "notes": [note],
+        "notes": [f"retrieved: {cited}"],
     }
+
+
+@traced_node(CRITIQUE_RETRIEVAL)
+def critique_retrieval_node(state: TicketState, writer: StreamWriter = noop_writer) -> dict:
+    """Judge the latest search by its best score alone: deterministic, no model call.
+
+    Args:
+        state: Current state; ``retrieved`` and ``tried_queries`` are read.
+        writer: Stream writer for custom progress events.
+
+    Returns:
+        Update with ``retrieval_ok`` and one note (ok / rewording / drafting a decline).
+    """
+    writer(
+        {
+            "node": CRITIQUE_RETRIEVAL,
+            "status": "checking retrieval",
+            "ticket_id": state["ticket_id"],
+        }
+    )
+    best = max((p["score"] for p in state.get("retrieved", [])), default=0.0)
+    ok = best >= LOW_CONFIDENCE
+    attempts = len(state.get("tried_queries", []))
+    if ok:
+        note = f"retrieval ok: best {best:.2f} >= {LOW_CONFIDENCE}"
+    elif attempts >= MAX_RETRIEVAL_ATTEMPTS:
+        note = f"retrieval weak: best {best:.2f} after {attempts} attempts, drafting a decline"
+    else:
+        note = f"retrieval weak: best {best:.2f} < {LOW_CONFIDENCE}, rewording the query"
+    return {"retrieval_ok": ok, "notes": [note]}
+
+
+def route_after_critique(state: TicketState) -> str:
+    """Pure router: draft on a good search or when out of attempts, otherwise reword.
+
+    Args:
+        state: State after the critique.
+
+    Returns:
+        :data:`DRAFT_REPLY` or :data:`REFORMULATE`.
+    """
+    if state.get("retrieval_ok"):
+        return DRAFT_REPLY
+    if len(state.get("tried_queries", [])) >= MAX_RETRIEVAL_ATTEMPTS:
+        return DRAFT_REPLY  # The bound: never reword forever.
+    return REFORMULATE
 
 
 @traced_node(DRAFT_REPLY)

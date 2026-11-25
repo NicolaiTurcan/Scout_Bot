@@ -2,9 +2,13 @@
 
 Topology::
 
-    START -> look_up_customer -> triage_ticket -> retrieve_knowledge -> draft_reply
-          -+-> escalate_ticket -> END   (high priority)
-           +-> auto_resolve    -> END   (otherwise)
+    START -> look_up_customer -> triage_ticket -> formulate_query -> retrieve_knowledge
+          -> critique_retrieval -+-> formulate_query   ("reformulate": weak, attempts left)
+                                 +-> draft_reply -+-> escalate_ticket -> END (high priority)
+                                                  +-> auto_resolve    -> END (otherwise)
+
+The back-edge critique_retrieval -> formulate_query is the only cycle; it is bounded by
+``MAX_RETRIEVAL_ATTEMPTS``.
 """
 import functools
 from typing import Any
@@ -16,16 +20,23 @@ from langgraph.graph.state import CompiledStateGraph
 from ..knowledge import KnowledgeStore
 from .nodes import (
     AUTO_RESOLVE,
+    CRITIQUE_RETRIEVAL,
     DRAFT_REPLY,
     ESCALATE_TICKET,
+    FORMULATE_QUERY,
     LOOK_UP_CUSTOMER,
+    REFORMULATE,
     RETRIEVE_KNOWLEDGE,
     TRIAGE_TICKET,
+    Formulator,
     auto_resolve_node,
+    critique_retrieval_node,
     draft_reply_node,
     escalate_ticket_node,
+    formulate_query_node,
     look_up_customer_node,
     retrieve_knowledge_node,
+    route_after_critique,
     route_after_triage,
     triage_ticket_node,
 )
@@ -38,12 +49,14 @@ STREAM_MODES = ["updates", "custom"]
 def build_ticket_graph(
     checkpointer: BaseCheckpointSaver | None = None,
     knowledge_base: KnowledgeStore | None = None,
+    formulate: Formulator | None = None,
 ) -> CompiledStateGraph:
     """Wire nodes and edges, then compile the graph.
 
     Args:
         checkpointer: Optional checkpointer; needed to resume after ``interrupt()``.
         knowledge_base: Store to search; ``None`` uses the lazy process-wide default.
+        formulate: Query writer; ``None`` uses ``scoutbot.core.formulate_query``.
 
     Returns:
         The compiled graph.
@@ -51,16 +64,26 @@ def build_ticket_graph(
     builder = StateGraph(TicketState)
     builder.add_node(LOOK_UP_CUSTOMER, look_up_customer_node)
     builder.add_node(TRIAGE_TICKET, triage_ticket_node)
-    # The store is injected like a dependency, so tests can pass a fake-embedder store.
-    builder.add_node(RETRIEVE_KNOWLEDGE, functools.partial(retrieve_knowledge_node, kb=knowledge_base))
+    # Dependencies are bound with partial, so tests can inject a fake store and query writer.
+    builder.add_node(FORMULATE_QUERY, functools.partial(formulate_query_node, formulate=formulate))
+    builder.add_node(
+        RETRIEVE_KNOWLEDGE, functools.partial(retrieve_knowledge_node, kb=knowledge_base)
+    )
+    builder.add_node(CRITIQUE_RETRIEVAL, critique_retrieval_node)
     builder.add_node(DRAFT_REPLY, draft_reply_node)
     builder.add_node(ESCALATE_TICKET, escalate_ticket_node)
     builder.add_node(AUTO_RESOLVE, auto_resolve_node)
 
     builder.add_edge(START, LOOK_UP_CUSTOMER)
     builder.add_edge(LOOK_UP_CUSTOMER, TRIAGE_TICKET)
-    builder.add_edge(TRIAGE_TICKET, RETRIEVE_KNOWLEDGE)
-    builder.add_edge(RETRIEVE_KNOWLEDGE, DRAFT_REPLY)
+    builder.add_edge(TRIAGE_TICKET, FORMULATE_QUERY)
+    builder.add_edge(FORMULATE_QUERY, RETRIEVE_KNOWLEDGE)
+    builder.add_edge(RETRIEVE_KNOWLEDGE, CRITIQUE_RETRIEVAL)
+    builder.add_conditional_edges(
+        CRITIQUE_RETRIEVAL,
+        route_after_critique,
+        {REFORMULATE: FORMULATE_QUERY, DRAFT_REPLY: DRAFT_REPLY},  # The only cycle.
+    )
     builder.add_conditional_edges(
         DRAFT_REPLY,
         route_after_triage,
@@ -78,6 +101,7 @@ def run_ticket_graph(
     checkpointer: BaseCheckpointSaver | None = None,
     config: dict | None = None,
     knowledge_base: KnowledgeStore | None = None,
+    formulate: Formulator | None = None,
 ) -> TicketState:
     """Run one ticket through a freshly built graph.
 
@@ -88,11 +112,14 @@ def run_ticket_graph(
         checkpointer: Optional checkpointer passed to :func:`build_ticket_graph`.
         config: Optional LangGraph run config (e.g. from :func:`thread_config`).
         knowledge_base: Optional store passed to :func:`build_ticket_graph`.
+        formulate: Optional query writer passed to :func:`build_ticket_graph`.
 
     Returns:
         The resulting state. If the run paused, it contains an ``"__interrupt__"`` key.
     """
-    graph = build_ticket_graph(checkpointer=checkpointer, knowledge_base=knowledge_base)
+    graph = build_ticket_graph(
+        checkpointer=checkpointer, knowledge_base=knowledge_base, formulate=formulate
+    )
     return graph.invoke(initial_state(ticket_text, customer_id, ticket_id), config=config)
 
 

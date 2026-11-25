@@ -4,6 +4,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
 from fakes import DRAFT_TEXT, HIGH_TRIAGE, LOW_TRIAGE, triage_response
+
+from scoutbot.knowledge import MAX_RETRIEVAL_ATTEMPTS
 from scoutbot.graph import (
     TicketState,
     auto_resolve_node,
@@ -27,7 +29,10 @@ def test_initial_state_has_empty_outputs():
         "customer_id": "1001",
         "customer": {},
         "triage": {},
+        "search_query": "",
+        "tried_queries": [],
         "retrieved": [],
+        "retrieval_ok": False,
         "draft": "",
         "outcome": "",
         "notes": [],
@@ -131,13 +136,22 @@ def test_notes_accumulate_across_all_nodes(messages_create):
     graph.invoke(initial_state("I was charged twice.", customer_id="1001"), config=config)
     final = graph.invoke(Command(resume="approved"), config=config)
 
+    # The echo query writer searches the ticket text, which misses every time, so the
+    # retrieval loop runs until the attempt bound; each pass appends three notes.
+    loop_notes = []
+    for attempt in range(1, MAX_RETRIEVAL_ATTEMPTS + 1):
+        loop_notes += [
+            f"search query {attempt}/{MAX_RETRIEVAL_ATTEMPTS}: 'I was charged twice.'",
+            "retrieved: refunds.md#0 (0.00), shipping.md#0 (0.00), warranty.md#0 (0.00)",
+            "retrieval weak: best 0.00 < 0.7, rewording the query",
+        ]
+    loop_notes[-1] = (
+        f"retrieval weak: best 0.00 after {MAX_RETRIEVAL_ATTEMPTS} attempts, drafting a decline"
+    )
     assert final["notes"] == [
         "looked up 1001: found",
         "triaged as billing/high",
-        (
-            "retrieved: refunds.md#0 (0.00), shipping.md#0 (0.00), warranty.md#0 (0.00); "
-            "low confidence (best 0.00 < 0.7)"
-        ),
+        *loop_notes,
         f"drafted grounded reply ({len(DRAFT_TEXT)} chars)",
         "escalated and resolved by human: approved",
     ]
@@ -186,10 +200,11 @@ def test_streaming_yields_one_update_per_node_in_order(messages_create):
         for name in chunk
         if name != "__interrupt__"
     ]
+    loop = ["formulate_query", "retrieve_knowledge", "critique_retrieval"]
     assert visited == [
         "look_up_customer",
         "triage_ticket",
-        "retrieve_knowledge",
+        *loop * MAX_RETRIEVAL_ATTEMPTS,
         "draft_reply",
         "escalate_ticket",
     ]
@@ -267,7 +282,7 @@ def test_sqlite_checkpoint_resumes_and_handles_interrupt_without_rerunning_triag
             break
 
     assert messages_create.call_count == 1
-    assert graph1.get_state(config).next == ("retrieve_knowledge",)
+    assert graph1.get_state(config).next == ("formulate_query",)
 
     # Process 2: recovers from the crash, runs escalate_ticket, and pauses at interrupt().
     graph2 = build_ticket_graph(checkpointer=make_sqlite_saver(db_path))

@@ -100,7 +100,9 @@ def test_graph_run_creates_one_span_per_node(messages_create, spans):
     assert set(recorded) == {
         "scoutbot.node.look_up_customer",
         "scoutbot.node.triage_ticket",
+        "scoutbot.node.formulate_query",
         "scoutbot.node.retrieve_knowledge",
+        "scoutbot.node.critique_retrieval",
         "scoutbot.node.draft_reply",
         "scoutbot.node.auto_resolve",
     }

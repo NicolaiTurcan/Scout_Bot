@@ -15,7 +15,7 @@ ScoutBot offers two ways to process a ticket:
 | | **Ticket workflow** (LangGraph) | **Agent loop** (ReAct) |
 |---|---|---|
 | Control flow | Fixed, explicit graph | The model decides the next step |
-| Model calls | Two: triage + a streamed, grounded draft | Up to `max_steps` turns (default 6) |
+| Model calls | Triage, 1-3 search-query writes, one streamed grounded draft | Up to `max_steps` turns (default 6) |
 | Human in the loop | Pauses on `interrupt()` for high-priority tickets and resumes later, even from another process | `escalate_to_human` tool asks for y/n approval |
 | Tools | Customer lookup + triage | Customer lookup, triage, escalation, `web_fetch`, `code_execution` |
 | Entry point | `run_graph.py`, `resume_demo.py` | `main.py` |
@@ -23,8 +23,11 @@ ScoutBot offers two ways to process a ticket:
 ### Ticket workflow
 
 ```
-START → look_up_customer → triage_ticket → retrieve_knowledge → draft_reply ─┬─ priority = high → escalate_ticket → END
-                                                                             └─ otherwise       → auto_resolve    → END
+START → look_up_customer → triage_ticket → formulate_query → retrieve_knowledge → critique_retrieval
+                                                 ▲                                       │
+                                                 └──── "reformulate" (weak, tries left) ─┤
+                                                                                         ▼
+                              escalate_ticket ← priority = high ─ draft_reply ─ otherwise → auto_resolve
 ```
 
 1. **look_up_customer** reads the account (plan, account age, recent refunds) from the mock
@@ -33,10 +36,17 @@ START → look_up_customer → triage_ticket → retrieve_knowledge → draft_re
    The result is validated against a Pydantic schema: `category` (billing / technical /
    account / other), `priority` (low / medium / high) and `suggested_owner`. An invalid reply
    is retried once and then raises `TriageError`, so ScoutBot never silently guesses.
-3. **retrieve_knowledge** searches the policy documents with the ticket text and stores the
-   top passages in state as dicts. A best score under `LOW_CONFIDENCE` (0.7) is noted as a
-   miss. The store is injected (`build_ticket_graph(knowledge_base=...)`); without one, a
-   lazily built process-wide DuckDB store is used.
+3. **The retrieval loop** (agentic RAG):
+   - **formulate_query** asks the model (`core.formulate_query`) for a short keyword query.
+     On a retry it is shown the failed queries and their weak passages and asked to reword.
+     The query writer is injected (`build_ticket_graph(formulate=...)`).
+   - **retrieve_knowledge** searches that query and replaces `retrieved` with the top
+     passages. The store is injected (`build_ticket_graph(knowledge_base=...)`); without one,
+     a lazily built process-wide DuckDB store is used.
+   - **critique_retrieval** is a free, deterministic gate: `retrieval_ok = best score >=
+     LOW_CONFIDENCE` (0.7). `route_after_critique` loops back on a weak result until
+     `MAX_RETRIEVAL_ATTEMPTS` (3) queries were tried, then drafts a decline. This back-edge is
+     the graph's only cycle.
 4. **draft_reply** streams a reply with `core.stream_reply(..., knowledge=...)`. With
    passages it answers only from them, cites `[source]`, and says a teammate will follow up
    when they do not cover the question. Each text chunk is emitted as a custom event.
@@ -345,6 +355,7 @@ check) and `tests/test_graph_knowledge.py` the graph with a fake knowledge base.
 ├── main.py                # demo: ReAct agent loop + telemetry summary
 ├── run_graph.py           # demo: stream the workflow over all sample tickets
 ├── resume_demo.py         # demo: pause/resume across processes (SQLite) + checkpoint history
+├── run_agentic.py         # demo: retrieval loop, one line per pass (reword-then-hit, bounded give-up)
 ├── run_rag.py             # demo: grounded, cited replies (and a decline) through the graph
 ├── run_retrieve.py        # demo: index knowledge_base/ into SQLite and retrieve passages
 ├── compare_chunking.py    # experiment: chunk size/overlap vs. retrieval quality (DuckDB)

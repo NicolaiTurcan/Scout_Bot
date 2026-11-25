@@ -15,7 +15,10 @@ class TicketState(TypedDict):
     customer_id: str
     customer: dict
     triage: dict
+    search_query: str  # Last query written by formulate_query (replaced each pass).
+    tried_queries: Annotated[list[str], operator.add]  # Every query so far; len = attempts.
     retrieved: list[dict]  # Passages as dicts (source, ordinal, text, score) for checkpointing.
+    retrieval_ok: bool  # Critique verdict for the latest search.
     draft: str
     outcome: str
     notes: Annotated[list[str], operator.add]
@@ -40,7 +43,10 @@ def initial_state(
         "customer_id": customer_id,
         "customer": {},
         "triage": {},
+        "search_query": "",
+        "tried_queries": [],
         "retrieved": [],
+        "retrieval_ok": False,
         "draft": "",
         "outcome": "",
         "notes": [],
