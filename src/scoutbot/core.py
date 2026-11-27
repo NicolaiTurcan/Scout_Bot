@@ -1,8 +1,9 @@
-"""Model calls for the ticket graph: search-query writing and the (grounded) streamed reply."""
+"""Model calls for the ticket graph: query routing, search-query writing and the streamed reply."""
 import re
 from collections.abc import Callable, Sequence
 
 from . import config, llm
+from .schema import QueryRoute
 
 #: Ungrounded drafting: the model answers from its own knowledge.
 DRAFT_SYSTEM = (
@@ -20,10 +21,22 @@ GROUNDED_DRAFT_SYSTEM = (
 )
 
 
+#: Appended to the system prompt only when customer memory is given.
+MEMORY_SYSTEM = (
+    " You may also get background notes about this customer's past tickets. Use them only "
+    "as context (e.g. acknowledge a repeat issue); they are not policy and must never be "
+    "cited as sources."
+)
+
+#: Header of the memory block in the user message; kept apart from the policy passages.
+MEMORY_HEADER = "What you already know about this customer (background only, do not cite):"
+
+
 def stream_reply(
     ticket_text: str,
     on_text: Callable[[str], None] | None = None,
     knowledge: str = "",
+    memory: str = "",
 ) -> str:
     """Stream a reply draft for a ticket, grounded in ``knowledge`` when it is given.
 
@@ -31,6 +44,7 @@ def stream_reply(
         ticket_text: The customer's ticket.
         on_text: Optional callback called with each streamed text chunk.
         knowledge: Formatted ``[source] text`` passages; empty means an ungrounded draft.
+        memory: Formatted past-ticket lines for this customer; empty leaves the call as before.
 
     Returns:
         The full reply text.
@@ -41,6 +55,12 @@ def stream_reply(
     else:
         system = DRAFT_SYSTEM
         content = ticket_text
+    if memory:
+        # Background block goes first and separate, so it never reads as a cited passage.
+        system += MEMORY_SYSTEM
+        if not knowledge:
+            content = f"Customer ticket:\n{ticket_text}"
+        content = f"{MEMORY_HEADER}\n{memory}\n\n{content}"
 
     chunks = []
     with llm.get_client().messages.stream(
@@ -126,3 +146,55 @@ def formulate_query(
     )
     text = " ".join(block.text for block in response.content if block.type == "text")
     return _clean_query(text) or ticket_text
+
+
+#: Router: pick how hard to search the knowledge base for this ticket.
+ROUTER_SYSTEM = (
+    "You route customer support tickets for Anchorpoint. Our policy knowledge base covers "
+    "refunds, billing, shipping, warranty and accounts. Pick ONE retrieval strategy:\n"
+    "direct - the message needs no policy at all (thanks, greetings, small talk, "
+    "a plain confirmation).\n"
+    "retrieve - one clear policy question that a single search answers "
+    "(e.g. 'how long do refunds take?').\n"
+    "iterative - anything else: vague, emotional, multi-part or account-specific "
+    "questions, or when unsure.\n"
+    "Reply with exactly one word: direct, retrieve or iterative."
+)
+
+#: One word is the whole answer, so the budget stays in the low teens.
+ROUTE_MAX_TOKENS = 10
+
+
+def parse_route(text: str) -> str:
+    """Map a model reply onto a route, falling back to ``iterative``.
+
+    Args:
+        text: Raw model text.
+
+    Returns:
+        A :class:`~scoutbot.schema.QueryRoute` value; ``"iterative"`` if unrecognisable.
+    """
+    words = re.findall(r"[a-z]+", text.lower())
+    if words and words[0] in QueryRoute._value2member_map_:
+        return words[0]
+    # Unsure means search harder, never skip retrieval.
+    return QueryRoute.iterative.value
+
+
+def classify_query(ticket_text: str) -> str:
+    """Ask the model which retrieval strategy a ticket needs, in one cheap call.
+
+    Args:
+        ticket_text: The customer's ticket.
+
+    Returns:
+        ``"direct"``, ``"retrieve"`` or ``"iterative"`` (the fallback).
+    """
+    response = llm.get_client().messages.create(
+        model=config.get_model(),
+        max_tokens=ROUTE_MAX_TOKENS,
+        system=ROUTER_SYSTEM,
+        messages=[{"role": "user", "content": ticket_text}],
+    )
+    text = " ".join(block.text for block in response.content if block.type == "text")
+    return parse_route(text)

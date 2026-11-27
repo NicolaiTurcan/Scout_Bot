@@ -29,6 +29,8 @@ def test_initial_state_has_empty_outputs():
         "customer_id": "1001",
         "customer": {},
         "triage": {},
+        "recalled": [],
+        "route": "",
         "search_query": "",
         "tried_queries": [],
         "retrieved": [],
@@ -113,7 +115,11 @@ def test_graph_routes_high_priority_to_escalate_pause_and_resume(messages_create
     assert graph.get_state(config).next == ()
     assert pending_interrupt(graph, config) is None
     assert resumed["outcome"] == "escalated_resolved: approved refund"
-    assert resumed["notes"][-1] == "escalated and resolved by human: approved refund"
+    # write_memory runs after the terminal node, so the escalation note is second to last.
+    assert resumed["notes"][-2:] == [
+        "escalated and resolved by human: approved refund",
+        "memory written for T-3001",
+    ]
     assert messages_create.call_count == 1
 
 
@@ -124,7 +130,10 @@ def test_graph_routes_low_priority_to_auto_resolve(messages_create):
 
     assert final["triage"] == LOW_TRIAGE
     assert final["outcome"] == "handled"
-    assert final["notes"][-1] == "resolved automatically by ScoutBot"
+    assert final["notes"][-2:] == [
+        "resolved automatically by ScoutBot",
+        "memory written for T-3002",
+    ]
 
 
 def test_notes_accumulate_across_all_nodes(messages_create):
@@ -150,10 +159,13 @@ def test_notes_accumulate_across_all_nodes(messages_create):
     )
     assert final["notes"] == [
         "looked up 1001: found",
+        "recalled memories: none",
         "triaged as billing/high",
+        "route: iterative",
         *loop_notes,
         f"drafted grounded reply ({len(DRAFT_TEXT)} chars)",
         "escalated and resolved by human: approved",
+        "memory skipped: no ticket id",  # initial_state got no ticket id.
     ]
 
 
@@ -203,14 +215,20 @@ def test_streaming_yields_one_update_per_node_in_order(messages_create):
     loop = ["formulate_query", "retrieve_knowledge", "critique_retrieval"]
     assert visited == [
         "look_up_customer",
+        "recall_memory",
         "triage_ticket",
+        "classify_query",
         *loop * MAX_RETRIEVAL_ATTEMPTS,
         "draft_reply",
         "escalate_ticket",
+        "write_memory",
     ]
     assert set(first_chunks[0]["look_up_customer"]) == {"customer", "notes"}
-    assert set(first_chunks[1]["triage_ticket"]) == {"triage", "notes"}
-    assert set(resumed_chunks[-1]["escalate_ticket"]) == {"outcome", "notes"}
+    assert set(first_chunks[1]["recall_memory"]) == {"recalled", "notes"}
+    assert set(first_chunks[2]["triage_ticket"]) == {"triage", "notes"}
+    assert set(first_chunks[3]["classify_query"]) == {"route", "notes"}
+    assert set(resumed_chunks[-2]["escalate_ticket"]) == {"outcome", "notes"}
+    assert set(resumed_chunks[-1]["write_memory"]) == {"notes"}
 
 
 def test_custom_event_arrives_before_node_updates_chunk(messages_create):
@@ -282,7 +300,7 @@ def test_sqlite_checkpoint_resumes_and_handles_interrupt_without_rerunning_triag
             break
 
     assert messages_create.call_count == 1
-    assert graph1.get_state(config).next == ("formulate_query",)
+    assert graph1.get_state(config).next == ("classify_query",)
 
     # Process 2: recovers from the crash, runs escalate_ticket, and pauses at interrupt().
     graph2 = build_ticket_graph(checkpointer=make_sqlite_saver(db_path))

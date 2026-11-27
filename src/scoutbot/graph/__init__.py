@@ -16,15 +16,19 @@ from .builder import (
 from .checkpoint import make_sqlite_saver
 from .nodes import (
     auto_resolve_node,
+    classify_query_node,
     critique_retrieval_node,
     draft_reply_node,
     escalate_ticket_node,
     formulate_query_node,
     look_up_customer_node,
+    recall_memory_node,
     retrieve_knowledge_node,
     route_after_critique,
     route_after_triage,
+    route_query,
     triage_ticket_node,
+    write_memory_node,
 )
 from .state import TicketState, initial_state
 
@@ -34,6 +38,7 @@ __all__ = [
     "auto_resolve_node",
     "build_ticket_graph",
     "checkpoint_history",
+    "classify_query_node",
     "critique_retrieval_node",
     "draft_reply_node",
     "escalate_ticket_node",
@@ -42,10 +47,13 @@ __all__ = [
     "look_up_customer_node",
     "make_sqlite_saver",
     "pending_interrupt",
+    "recall_memory_node",
     "retrieve_knowledge_node",
     "route_after_critique",
     "route_after_triage",
+    "route_query",
     "run_ticket_graph",
     "thread_config",
     "triage_ticket_node",
+    "write_memory_node",
 ]

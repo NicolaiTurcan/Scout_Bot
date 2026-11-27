@@ -13,6 +13,7 @@ Package layout:
 - :mod:`scoutbot.graph` - LangGraph workflow with interrupts and checkpoints.
 - :mod:`scoutbot.knowledge` - chunking, embeddings, cosine search on SQLite.
 - :mod:`scoutbot.duckdb_store` - DuckDB knowledge base used by the graph.
+- :mod:`scoutbot.memory` - per-customer DuckDB memory recalled before drafting.
 """
 from .agent import AgentResult, LoopStep, run_agent_loop
 from .classifier import TriageError, triage
@@ -34,7 +35,7 @@ from .graph import (
     thread_config,
     triage_ticket_node,
 )
-from .schema import Category, Priority, TicketTriage
+from .schema import Category, Priority, QueryRoute, TicketTriage
 from .telemetry import log_step, read_log
 from .tools import (
     CODE_EXECUTION_TOOL,
@@ -54,6 +55,7 @@ __all__ = [
     "Category",
     "LoopStep",
     "Priority",
+    "QueryRoute",
     "TicketState",
     "TicketTriage",
     "TriageError",

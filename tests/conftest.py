@@ -1,13 +1,21 @@
 """Shared pytest fixtures.
 
 Every test runs offline: the Anthropic SDK boundary (``scoutbot.llm.get_client``) is
-patched, the graph's process-wide knowledge base is a keyword-embedder fake, and the graph's
-query writer is an echo fake, so no API key, network access or model download is needed.
+patched, the graph's process-wide knowledge base and memory store use a keyword embedder, and
+the graph's query writer and query router are fakes, so no API key, network access or model
+download is needed.
 """
 from unittest.mock import patch
 
 import pytest
-from fakes import DRAFT_TEXT, FakeStream, echo_formulate, fake_knowledge_base
+from fakes import (
+    DRAFT_TEXT,
+    FakeStream,
+    echo_formulate,
+    fake_knowledge_base,
+    fake_memory_store,
+    fixed_route,
+)
 
 from scoutbot.graph import nodes
 
@@ -56,3 +64,18 @@ def _fake_default_knowledge_base(monkeypatch):
 def _echo_formulate(monkeypatch):
     """Replace the graph's default query writer, so triage stays the only messages.create call."""
     monkeypatch.setattr(nodes, "formulate_query", echo_formulate)
+
+
+@pytest.fixture(autouse=True)
+def _iterative_classify(monkeypatch):
+    """Route every ticket down the full loop, so earlier tests keep Day 3's path and call count."""
+    monkeypatch.setattr(nodes, "classify_query", fixed_route("iterative"))
+
+
+@pytest.fixture(autouse=True)
+def fake_memory(monkeypatch):
+    """Give each test a fresh, empty memory store, so no write leaks into another test's recall."""
+    store = fake_memory_store()
+    monkeypatch.setattr(nodes, "_default_memory", store)
+    yield store
+    store.close()

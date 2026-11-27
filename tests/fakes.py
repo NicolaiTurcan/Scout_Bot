@@ -142,3 +142,30 @@ class ScriptedFormulate:
             {"ticket": ticket_text, "tried": list(tried_queries), "weak": weak_passages}
         )
         return self.queries[min(len(self.calls), len(self.queries)) - 1]
+
+
+def fixed_route(route):
+    """Build an offline stand-in for ``classify_query`` that always returns ``route``.
+
+    Args:
+        route: ``"direct"``, ``"retrieve"`` or ``"iterative"``.
+
+    Returns:
+        A function ``ticket_text -> route``.
+    """
+
+    def classify(ticket_text):
+        return route
+
+    return classify
+
+
+def fake_memory_store():
+    """Build an empty in-memory ``MemoryStore`` with ``keyword_embedder``.
+
+    Returns:
+        A fresh store; nothing is downloaded.
+    """
+    from scoutbot.memory import MemoryStore
+
+    return MemoryStore(keyword_embedder)

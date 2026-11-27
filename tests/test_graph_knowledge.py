@@ -81,12 +81,15 @@ def test_graph_retrieves_between_triage_and_draft(messages_create, messages_stre
 
     assert visited == [
         "look_up_customer",
+        "recall_memory",
         "triage_ticket",
+        "classify_query",
         "formulate_query",
         "retrieve_knowledge",
         "critique_retrieval",  # Echo query "Refund days?" hits on the first try.
         "draft_reply",
         "auto_resolve",
+        "write_memory",
     ]
     assert "[refunds.md]" in messages_stream.call_args.kwargs["messages"][0]["content"]
     assert messages_create.call_count == 1  # Only triage uses messages.create.

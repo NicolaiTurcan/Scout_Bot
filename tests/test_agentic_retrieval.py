@@ -144,7 +144,8 @@ def test_weak_then_strong_script_rewords_once_and_succeeds(messages_create, mess
 
     loop = ["formulate_query", "retrieve_knowledge", "critique_retrieval"]
     assert visited == [
-        "look_up_customer", "triage_ticket", *loop, *loop, "draft_reply", "auto_resolve"
+        "look_up_customer", "recall_memory", "triage_ticket", "classify_query",
+        *loop, *loop, "draft_reply", "auto_resolve", "write_memory",
     ]
     assert final["tried_queries"] == ["money back please", "refund days"]
     assert final["retrieval_ok"] is True

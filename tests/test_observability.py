@@ -99,12 +99,15 @@ def test_graph_run_creates_one_span_per_node(messages_create, spans):
     recorded = spans()
     assert set(recorded) == {
         "scoutbot.node.look_up_customer",
+        "scoutbot.node.recall_memory",
         "scoutbot.node.triage_ticket",
+        "scoutbot.node.classify_query",
         "scoutbot.node.formulate_query",
         "scoutbot.node.retrieve_knowledge",
         "scoutbot.node.critique_retrieval",
         "scoutbot.node.draft_reply",
         "scoutbot.node.auto_resolve",
+        "scoutbot.node.write_memory",
     }
     assert recorded["scoutbot.node.triage_ticket"].attributes["scoutbot.triage.priority"] == "low"
     assert recorded["scoutbot.node.auto_resolve"].attributes["scoutbot.outcome"] == "handled"

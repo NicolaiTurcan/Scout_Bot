@@ -25,6 +25,14 @@ class Priority(str, Enum):
     high = "high"
 
 
+class QueryRoute(str, Enum):
+    """How hard the graph searches the knowledge base for a ticket."""
+
+    direct = "direct"  # No policy needed: draft without retrieval.
+    retrieve = "retrieve"  # Clear policy question: search once.
+    iterative = "iterative"  # Oblique or unclear: full search-critique-reword loop.
+
+
 class TicketTriage(BaseModel):
     """The validated result ScoutBot must produce for every ticket."""
 

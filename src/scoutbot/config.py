@@ -29,6 +29,8 @@ KNOWLEDGE_BASE_DIR = PROJECT_ROOT / "knowledge_base"
 DEFAULT_KNOWLEDGE_DB_PATH = PROJECT_ROOT / "knowledge.db"
 #: Default DuckDB file for the retrieval store used by the ticket graph.
 DEFAULT_KNOWLEDGE_DUCKDB_PATH = PROJECT_ROOT / "knowledge.duckdb"
+#: Default DuckDB file for per-customer memory (:mod:`scoutbot.memory`).
+DEFAULT_MEMORY_DUCKDB_PATH = PROJECT_ROOT / "memory.duckdb"
 
 #: Model used when ``ANTHROPIC_MODEL`` is not set.
 DEFAULT_MODEL = "claude-haiku-4-5"

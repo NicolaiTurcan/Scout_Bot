@@ -15,6 +15,8 @@ class TicketState(TypedDict):
     customer_id: str
     customer: dict
     triage: dict
+    recalled: list[dict]  # Past-ticket memories (ticket_id, text, score) for this customer.
+    route: str  # QueryRoute value chosen by classify_query.
     search_query: str  # Last query written by formulate_query (replaced each pass).
     tried_queries: Annotated[list[str], operator.add]  # Every query so far; len = attempts.
     retrieved: list[dict]  # Passages as dicts (source, ordinal, text, score) for checkpointing.
@@ -43,6 +45,8 @@ def initial_state(
         "customer_id": customer_id,
         "customer": {},
         "triage": {},
+        "recalled": [],
+        "route": "",
         "search_query": "",
         "tried_queries": [],
         "retrieved": [],
