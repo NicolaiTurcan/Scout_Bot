@@ -17,8 +17,10 @@ ScoutBot offers two ways to process a ticket:
 | Control flow | Fixed, explicit graph | The model decides the next step |
 | Model calls | Triage, 1-3 search-query writes, one streamed grounded draft | Up to `max_steps` turns (default 6) |
 | Human in the loop | Pauses on `interrupt()` for high-priority tickets and resumes later, even from another process | `escalate_to_human` tool asks for y/n approval |
-| Tools | Customer lookup + triage | Customer lookup, triage, escalation, `web_fetch`, `code_execution` |
-| Entry point | `run_graph.py`, `resume_demo.py` | `main.py` |
+| Tools | Customer lookup + triage | Customer lookup, triage, escalation, `web_fetch`, `code_execution`, plus any tool from a connected MCP server |
+| Entry point | `run_graph.py`, `resume_demo.py` | `main.py`, `run_mcp.py` |
+
+Use case diagram: [docs/use_cases.md](docs/use_cases.md).
 
 ### Ticket workflow
 
@@ -70,8 +72,14 @@ gives a final answer. If it hits the step cap, the ticket is escalated automatic
 - **Server tools** (run by Anthropic): `web_fetch`, restricted to `status.stripe.com`, for
   checking payment-provider outages, and `code_execution` for real computations over
   attached files, such as counting errors in a log.
+- **MCP tools** (run by a separate server, optional): pass `mcp=` an `MCPToolProvider` and the
+  server's tools are offered next to the native ones; calls to them are forwarded to the
+  server. See [MCP tools](#7-mcp-tools-from-a-separate-server).
 - **Telemetry** (optional): every step can be appended to a JSONL log (ticket, step number,
   tool, duration, error flag) and analysed afterwards without re-running anything.
+
+Only one client tool call runs per turn. If the model asks for several at once, the others
+get a "not executed" tool result and the model calls them again on a later turn.
 
 ## Requirements
 
@@ -129,7 +137,7 @@ uv run python resume_demo.py start T-1001
 # Process 2 (any time later): load the checkpoint and finish the run with a decision.
 uv run python resume_demo.py resume T-1001 "Approved duplicate charge refund"
 
- thread's checkpoints and the traces that wrote them.
+# Any time: list the thread's checkpoints and the traces that wrote them.
 uv run python resume_demo.py history T-1001
 ```
 
@@ -269,6 +277,57 @@ Findings (26 chunks, bge-small):
 - **Approximate search.** The `vss` extension adds an HNSW index on `FLOAT[N]` columns; the
   planner uses it for `ORDER BY array_cosine_distance(...) LIMIT k`.
 
+### 7. MCP tools from a separate server
+
+ScoutBot is a client of the [Model Context Protocol](https://modelcontextprotocol.io). A
+server publishes tools; ScoutBot discovers and calls them without importing the server's code.
+
+`order_status_server.py` is an example server: a separate program (not in the `scoutbot`
+package) built with FastMCP, publishing one tool, `get_order_status(order_id: str) -> dict`,
+backed by `mock_orders.json`. Its JSON schema comes from the type hints. An unknown order is
+returned as data: `{"found": false, "order_id": ...}`.
+
+```bash
+# stdio: the demo starts the server as a subprocess itself.
+uv run python run_mcp.py
+
+# HTTP: start the server, then connect to it from another terminal.
+uv run python order_status_server.py --transport http   # http://127.0.0.1:8000/mcp
+uv run python run_mcp_http.py --check                    # list tools + call them, no model
+uv run python run_mcp_http.py                            # the same two tickets, over HTTP
+
+# Inspect the server in the MCP Inspector (opens a browser UI).
+uv run mcp dev order_status_server.py
+```
+
+`run_mcp.py` runs two tickets: one about `ORD-1001` (the model calls `get_order_status` and
+reports the status) and one about `ORD-9999`, which does not exist (the tool returns
+`found: false` and the model says so). Each step is marked `[MCP]` or `[native]`.
+
+`scoutbot.mcp_client.MCPToolProvider` is what the loop talks to:
+
+- `tool_schemas()` translates MCP tools (`name`, `description`, `inputSchema`) into Anthropic
+  tools (`name`, `description`, `input_schema`). The tool list is fetched once and cached.
+- `has_tool(name)` and `call(name, args)`: the loop's dispatcher checks the provider first,
+  then the native tools. A result's JSON text is parsed into a dict; an error from the tool or
+  a failed connection comes back as `{"error": ...}`.
+- The MCP client is async and the loop is sync: each operation runs with `asyncio.run`
+  (connect, list or call, close). A production client would keep one pooled session instead.
+- Three constructors, one class: `stdio_provider(command, args)` (subprocess),
+  `http_provider(url)` (running server) and `in_memory_provider(server)` (tests).
+
+```python
+import sys
+from scoutbot import run_agent_loop
+from scoutbot.mcp_client import stdio_provider
+
+mcp = stdio_provider(sys.executable, ["order_status_server.py"])
+result = run_agent_loop("Where is order ORD-1001?", customer_id="1001", mcp=mcp)
+```
+
+Without `mcp`, `run_agent_loop` sends the same tools as before, and an MCP tool name is an
+unknown tool.
+
 ## Observability
 
 The ticket workflow (`run_graph.py`, `resume_demo.py`) is traced with
@@ -321,6 +380,7 @@ calls, tokens, cost, trace id) and a timing benchmark per node and model call.
 | File | Contents |
 |---|---|
 | `mock_customers.json` | Three customers standing in for a real database: `1001` (pro, 2 recent refunds), `1002` (free, 12-day-old account), `1003` (pro, long-time customer). |
+| `mock_orders.json` | Four orders served by `order_status_server.py`: `ORD-1001` (shipped), `ORD-1002` (delivered), `ORD-2001` (processing), `ORD-3001` (cancelled). |
 | `sample_tickets.json` | Five tickets: `T-1001` duplicate charge, `T-1002` stuck CSV export, `T-1003` email change, `T-2001` duplicate charge with a Stripe outage check, `T-2002` error count from today's app log. |
 | `sample_app.log` | App log attached to `T-2002`. |
 | `knowledge_base/` | Five policy documents (accounts, billing, refunds, shipping, warranty) indexed by `run_retrieve.py` and `run_graph.py`. |
@@ -349,6 +409,12 @@ SCOUTBOT_REAL_EMBEDDINGS=1 uv run pytest tests/test_knowledge.py
 `tests/test_duckdb_store.py` covers the DuckDB store (ranking, incremental re-indexing, model
 check) and `tests/test_graph_knowledge.py` the graph with a fake knowledge base.
 
+The MCP tests use the in-memory transport (`in_memory_provider`), so no subprocess or network
+is involved: `tests/test_mcp_client.py` covers schema translation, results, not-found as data,
+a raising tool and a dead connection as `{"error": ...}`; `tests/test_loop_mcp.py` covers the
+loop offering MCP tools, dispatching them to the provider, and treating them as unknown
+without one.
+
 ## Project structure
 
 ```
@@ -361,6 +427,11 @@ check) and `tests/test_graph_knowledge.py` the graph with a fake knowledge base.
 ├── compare_chunking.py    # experiment: chunk size/overlap vs. retrieval quality (DuckDB)
 ├── explore_duckdb.py      # experiment: DuckDB vector types, HNSW, BM25, hybrid search
 ├── read_traces.py         # report: runs and span timings read back from Jaeger
+├── order_status_server.py # separate MCP server: get_order_status over stdio or HTTP
+├── run_mcp.py             # demo: the agent loop calling the MCP tool (stdio subprocess)
+├── run_mcp_http.py        # demo: the same over HTTP, plus a --check availability test
+├── mock_orders.json       # orders served by the MCP server
+├── docs/use_cases.md      # use case diagram (Mermaid)
 ├── docker-compose.yml     # local Jaeger v2 (OTLP in, web UI out)
 ├── jaeger/config.yaml     # Jaeger config: Badger on-disk storage in a Docker volume
 ├── knowledge_base/        # policy documents for retrieval
@@ -375,6 +446,7 @@ check) and `tests/test_graph_knowledge.py` the graph with a fake knowledge base.
 │   ├── trace_reader.py    # fetch and summarize traces from Jaeger's API v3
 │   ├── knowledge.py       # retrieval: chunking, cosine, embedder factory, SQLite vector store
 │   ├── duckdb_store.py    # DuckDB vector store with incremental indexing (used by the graph)
+│   ├── mcp_client.py      # MCPToolProvider: MCP tools as Anthropic tools, stdio/HTTP/in-memory
 │   ├── tools/             # customer lookup, escalation, triage tool, server tools
 │   ├── agent/             # ReAct loop: models, prompts, dispatch, server results, loop
 │   └── graph/             # LangGraph workflow: state, nodes, builder, checkpoint

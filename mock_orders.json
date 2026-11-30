@@ -1,0 +1,38 @@
+{
+  "ORD-1001": {
+    "order_id": "ORD-1001",
+    "customer_id": "1001",
+    "status": "shipped",
+    "carrier": "DHL",
+    "tracking_url": "https://tracking.example.com/DHL/JD014600003828",
+    "estimated_delivery": "2026-12-03",
+    "last_update": "2026-11-29T16:40:00Z"
+  },
+  "ORD-1002": {
+    "order_id": "ORD-1002",
+    "customer_id": "1001",
+    "status": "delivered",
+    "carrier": "DPD",
+    "tracking_url": "https://tracking.example.com/DPD/01234567890123",
+    "estimated_delivery": "2026-11-18",
+    "last_update": "2026-11-18T11:05:00Z"
+  },
+  "ORD-2001": {
+    "order_id": "ORD-2001",
+    "customer_id": "1002",
+    "status": "processing",
+    "carrier": null,
+    "tracking_url": null,
+    "estimated_delivery": "2026-12-05",
+    "last_update": "2026-11-30T08:15:00Z"
+  },
+  "ORD-3001": {
+    "order_id": "ORD-3001",
+    "customer_id": "1003",
+    "status": "cancelled",
+    "carrier": null,
+    "tracking_url": null,
+    "estimated_delivery": null,
+    "last_update": "2026-11-27T09:30:00Z"
+  }
+}

@@ -328,3 +328,24 @@ def test_loop_logs_the_cap_hit_step_too(messages_create, tmp_path):
     assert len(records) == 3  # 2 tool-use steps + 1 cap-hit step
     assert records[-1]["tool"] is None
     assert records[-1]["duration_ms"] == 0.0
+
+
+def test_loop_answers_every_parallel_tool_call(messages_create):
+    """Only the first call runs, but every tool_use gets a tool_result, as the API requires."""
+    messages_create.side_effect = [
+        response(
+            text_block("Checking two things at once."),
+            tool_use_block("look_up_customer", {"customer_id": "1001"}, tool_use_id="toolu_a"),
+            tool_use_block("look_up_customer", {"customer_id": "1002"}, tool_use_id="toolu_b"),
+        ),
+        response(text_block("Done.")),
+    ]
+
+    result = run_agent_loop("Some ticket", customer_id="1001")
+
+    assert result.steps[0].action_input == {"customer_id": "1001"}
+    tool_results = messages_create.call_args_list[1].kwargs["messages"][2]["content"]
+    assert [r["tool_use_id"] for r in tool_results] == ["toolu_a", "toolu_b"]
+    assert "is_error" not in tool_results[0]
+    assert tool_results[1]["is_error"] is True
+    assert "Not executed" in json.loads(tool_results[1]["content"])["error"]

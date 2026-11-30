@@ -8,16 +8,19 @@ Design choices:
   boundary to run offline.
 - Only one *client* tool call is executed per turn. The model may request more; the first
   is executed and the next turn picks up from there, which keeps the trace easy to read.
+  The others are answered with a "not executed" ``tool_result``, as the API requires.
 - No retry on malformed output (unlike :func:`scoutbot.classifier.triage`): a bad tool call
   simply becomes an observation the model can react to, which is how ReAct recovers.
 - Server tools (``web_fetch``, ``code_execution``) are run by Anthropic. The loop records
   them as steps but never executes them, and does not treat them as needing another turn.
 - Telemetry is opt-in: pass ``log_path`` to append one JSONL record per step (see
   :mod:`scoutbot.telemetry`); the default ``None`` writes nothing.
+- MCP is opt-in: pass ``mcp`` and the server's tools are offered next to the native ones and
+  dispatched to that server; the default ``None`` leaves the API call unchanged.
 """
 import json
 import time
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 from .. import config, llm
 from ..telemetry import PathLike, log_step
@@ -27,11 +30,15 @@ from .dispatch import execute_client_tool
 from .models import AgentResult, LoopStep
 from .prompts import (
     SERVER_TOOL_THOUGHT,
+    SKIPPED_TOOL_ERROR,
     STEP_CAP_ANSWER,
     SYSTEM_PROMPT,
     ticket_message,
 )
 from .server_results import find_server_tool_result, summarize_server_tool_result
+
+if TYPE_CHECKING:
+    from ..mcp_client import MCPToolProvider
 
 #: Default maximum number of model turns per ticket.
 MAX_STEPS = 6
@@ -73,18 +80,35 @@ def _server_tool_steps(response: Any) -> list[LoopStep]:
     return steps
 
 
-def _tool_result_message(tool_use_id: str, observation: dict) -> dict:
-    """Build the user message that returns a client tool's observation to the model."""
-    return {
-        "role": "user",
-        "content": [
+def _tool_result_message(
+    tool_use_id: str, observation: dict, skipped_ids: Sequence[str] = ()
+) -> dict:
+    """Build the user message that returns a client tool's observation to the model.
+
+    The API requires a ``tool_result`` for every ``tool_use`` of the previous turn, so each
+    extra parallel call the loop did not run is answered with a "not executed" error.
+
+    Args:
+        tool_use_id: Id of the executed tool call.
+        observation: Its result.
+        skipped_ids: Ids of the other tool calls of the same turn.
+
+    Returns:
+        The user message with one ``tool_result`` per tool call.
+    """
+    results = [
+        {"type": "tool_result", "tool_use_id": tool_use_id, "content": json.dumps(observation)}
+    ]
+    for skipped_id in skipped_ids:
+        results.append(
             {
                 "type": "tool_result",
-                "tool_use_id": tool_use_id,
-                "content": json.dumps(observation),
+                "tool_use_id": skipped_id,
+                "content": json.dumps({"error": SKIPPED_TOOL_ERROR}),
+                "is_error": True,
             }
-        ],
-    }
+        )
+    return {"role": "user", "content": results}
 
 
 def _record_steps(
@@ -127,6 +151,7 @@ def run_agent_loop(
     approve_fn: Optional[ApproveFn] = None,
     ticket_id: Optional[str] = None,
     log_path: Optional[PathLike] = None,
+    mcp: Optional["MCPToolProvider"] = None,
 ) -> AgentResult:
     """Run the ReAct loop on one ticket.
 
@@ -141,12 +166,14 @@ def run_agent_loop(
             interactive y/n prompt.
         ticket_id: Ticket id recorded in the telemetry log.
         log_path: JSONL file to append one record per step to; ``None`` disables logging.
+        mcp: Connected MCP tool provider whose tools are added to the native ones.
 
     Returns:
         The final answer, the full step trace, and whether the loop escalated.
     """
     messages: list[dict] = [{"role": "user", "content": ticket_message(ticket_text, customer_id)}]
     steps: list[LoopStep] = []
+    tools = ALL_TOOLS if mcp is None else [*ALL_TOOLS, *mcp.tool_schemas()]
 
     for _ in range(max_steps):
         turn_start = time.perf_counter()
@@ -155,7 +182,7 @@ def run_agent_loop(
             max_tokens=config.MAX_TOKENS,
             system=SYSTEM_PROMPT,
             messages=messages,
-            tools=ALL_TOOLS,
+            tools=tools,
         )
         thought = _thought_text(response)
         client_tool_uses = _blocks_of_type(response, "tool_use")
@@ -169,7 +196,7 @@ def run_agent_loop(
             return AgentResult(final_answer=thought, steps=steps)
 
         tool_use = client_tool_uses[0]
-        observation = execute_client_tool(tool_use.name, tool_use.input, approve_fn)
+        observation = execute_client_tool(tool_use.name, tool_use.input, approve_fn, mcp)
         new_steps.append(
             LoopStep(
                 thought=thought,
@@ -180,7 +207,8 @@ def run_agent_loop(
         )
         _record_steps(steps, new_steps, ticket_id, _elapsed_ms(turn_start), log_path)
         messages.append({"role": "assistant", "content": response.content})
-        messages.append(_tool_result_message(tool_use.id, observation))
+        skipped_ids = [extra.id for extra in client_tool_uses[1:]]
+        messages.append(_tool_result_message(tool_use.id, observation, skipped_ids))
 
     cap_step = LoopStep(thought=f"Hit the {max_steps}-step cap without a final answer.")
     _record_steps(steps, [cap_step], ticket_id, 0.0, log_path)
