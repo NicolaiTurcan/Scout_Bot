@@ -9,6 +9,7 @@ from fakes import (
     tool_use_block,
     web_fetch_result_block,
 )
+
 from scoutbot.agent import run_agent_loop
 from scoutbot.telemetry import read_log
 

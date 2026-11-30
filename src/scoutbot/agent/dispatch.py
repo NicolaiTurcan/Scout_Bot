@@ -5,7 +5,8 @@ server that publishes them. Server tools (``web_fetch``, ``code_execution``) hav
 already been run by Anthropic by the time the response arrives; see
 :mod:`scoutbot.agent.server_results` for those.
 """
-from typing import TYPE_CHECKING, Callable, Optional
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from ..tools import escalate_to_human, look_up_customer, record_triage
 from ..tools.escalation import ApproveFn
@@ -14,7 +15,7 @@ if TYPE_CHECKING:
     from ..mcp_client import MCPToolProvider
 
 
-def _dispatch_table(approve_fn: Optional[ApproveFn]) -> dict[str, Callable[[dict], dict]]:
+def _dispatch_table(approve_fn: ApproveFn | None) -> dict[str, Callable[[dict], dict]]:
     """Map each client tool name to a callable taking the tool's input dict."""
     return {
         "look_up_customer": lambda args: look_up_customer(args["customer_id"]),
@@ -26,8 +27,8 @@ def _dispatch_table(approve_fn: Optional[ApproveFn]) -> dict[str, Callable[[dict
 def execute_client_tool(
     name: str,
     args: dict,
-    approve_fn: Optional[ApproveFn] = None,
-    mcp: Optional["MCPToolProvider"] = None,
+    approve_fn: ApproveFn | None = None,
+    mcp: "MCPToolProvider | None" = None,
 ) -> dict:
     """Run one client tool call and return its observation.
 

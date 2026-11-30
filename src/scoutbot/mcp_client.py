@@ -18,8 +18,9 @@ Design choices:
 """
 import asyncio
 import json
+from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Any, AsyncIterator, Callable, Optional, Sequence
+from typing import Any
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -84,7 +85,7 @@ class MCPToolProvider:
                 ``ClientSession``.
         """
         self._connect = connect
-        self._tools: Optional[list[Tool]] = None
+        self._tools: list[Tool] | None = None
 
     def _run(self, operation: Callable[[ClientSession], Any]) -> Any:
         """Open a session, await ``operation(session)``, close the session.
@@ -145,7 +146,7 @@ async def _all_tools(session: ClientSession) -> list[Tool]:
 
 
 def stdio_provider(
-    command: str, args: Sequence[str] = (), env: Optional[dict[str, str]] = None
+    command: str, args: Sequence[str] = (), env: dict[str, str] | None = None
 ) -> MCPToolProvider:
     """Build a provider that launches the server as a subprocess and talks over stdio.
 
@@ -161,10 +162,12 @@ def stdio_provider(
 
     @asynccontextmanager
     async def connect() -> AsyncIterator[ClientSession]:
-        async with stdio_client(params) as (read, write):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                yield session
+        async with (
+            stdio_client(params) as (read, write),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            yield session
 
     return MCPToolProvider(connect)
 
@@ -181,10 +184,12 @@ def http_provider(url: str) -> MCPToolProvider:
 
     @asynccontextmanager
     async def connect() -> AsyncIterator[ClientSession]:
-        async with streamable_http_client(url) as (read, write, _get_session_id):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                yield session
+        async with (
+            streamable_http_client(url) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            yield session
 
     return MCPToolProvider(connect)
 

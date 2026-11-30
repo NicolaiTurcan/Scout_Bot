@@ -20,7 +20,8 @@ Design choices:
 """
 import json
 import time
-from typing import TYPE_CHECKING, Any, Optional, Sequence
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 
 from .. import config, llm
 from ..telemetry import PathLike, log_step
@@ -114,9 +115,9 @@ def _tool_result_message(
 def _record_steps(
     steps: list[LoopStep],
     new_steps: list[LoopStep],
-    ticket_id: Optional[str],
+    ticket_id: str | None,
     duration_ms: float,
-    log_path: Optional[PathLike],
+    log_path: PathLike | None,
 ) -> None:
     """Append ``new_steps`` to the trace and, if enabled, log each of them.
 
@@ -148,10 +149,10 @@ def run_agent_loop(
     ticket_text: str,
     customer_id: str,
     max_steps: int = MAX_STEPS,
-    approve_fn: Optional[ApproveFn] = None,
-    ticket_id: Optional[str] = None,
-    log_path: Optional[PathLike] = None,
-    mcp: Optional["MCPToolProvider"] = None,
+    approve_fn: ApproveFn | None = None,
+    ticket_id: str | None = None,
+    log_path: PathLike | None = None,
+    mcp: "MCPToolProvider | None" = None,
 ) -> AgentResult:
     """Run the ReAct loop on one ticket.
 
