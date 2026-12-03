@@ -1,7 +1,7 @@
 """Tests for the one-shot classifier (``scoutbot.classifier.triage``)."""
 import pytest
-
 from fakes import HIGH_TRIAGE, response, text_block, triage_response
+
 from scoutbot.classifier import TriageError, triage
 
 

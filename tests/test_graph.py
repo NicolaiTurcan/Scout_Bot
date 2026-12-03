@@ -1,11 +1,9 @@
 """Offline tests for ScoutBot's routed, streaming, and interruptible LangGraph workflow."""
 import pytest
+from fakes import DRAFT_TEXT, HIGH_TRIAGE, LOW_TRIAGE, triage_response
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from fakes import DRAFT_TEXT, HIGH_TRIAGE, LOW_TRIAGE, triage_response
-
-from scoutbot.knowledge import MAX_RETRIEVAL_ATTEMPTS
 from scoutbot.graph import (
     TicketState,
     auto_resolve_node,
@@ -18,6 +16,7 @@ from scoutbot.graph import (
     run_ticket_graph,
     thread_config,
 )
+from scoutbot.knowledge import MAX_RETRIEVAL_ATTEMPTS
 
 # --- Pure functions (no model call) ---------------------------------------------------
 

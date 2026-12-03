@@ -5,7 +5,8 @@ same ``response.content`` list, paired by id. Nothing here executes anything: An
 already run the tool before this code sees the response. These helpers only turn the result
 into a compact dict for the trace and the telemetry log.
 """
-from typing import Any, Iterable, Optional
+from collections.abc import Iterable
+from typing import Any
 
 #: Max characters of fetched page content kept in a ``web_fetch`` summary.
 WEB_FETCH_PREVIEW_CHARS = 300
@@ -13,7 +14,7 @@ WEB_FETCH_PREVIEW_CHARS = 300
 STDOUT_PREVIEW_CHARS = 500
 
 
-def find_server_tool_result(content_blocks: Iterable[Any], tool_use_id: str) -> Optional[Any]:
+def find_server_tool_result(content_blocks: Iterable[Any], tool_use_id: str) -> Any | None:
     """Find the result block Anthropic paired with a given ``server_tool_use`` block.
 
     Args:
@@ -29,7 +30,7 @@ def find_server_tool_result(content_blocks: Iterable[Any], tool_use_id: str) -> 
     return None
 
 
-def summarize_server_tool_result(result_block: Optional[Any]) -> dict:
+def summarize_server_tool_result(result_block: Any | None) -> dict:
     """Summarize what a server tool already did, for the trace and the log.
 
     Args:

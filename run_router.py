@@ -19,8 +19,10 @@ TICKETS = [
     (
         "RT-3",
         "1003",
-        "This is the third time I'm writing!!! Nobody answers me and I still don't have "
-        "my money back. Ridiculous.",
+        (
+            "This is the third time I'm writing!!! Nobody answers me and I still don't have "
+            "my money back. Ridiculous."
+        ),
     ),
 ]
 

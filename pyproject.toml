@@ -1,6 +1,6 @@
 [project]
 name = "scoutbot"
-version = "0.5.0"
+version = "0.7.0"
 description = "Reference solution for W8D1: ScoutBot's look-up-then-triage sequence as a two-node LangGraph StateGraph with an explicit state schema"
 requires-python = ">=3.10"
 dependencies = [
@@ -15,6 +15,7 @@ dependencies = [
     "mcp[cli]>=1.29,<2",
     "numpy>=1.26,<3",
     "pydantic>=2.9,<3",
+    "pydantic-ai>=2.27,<3",
     "python-dotenv>=1.0,<2",
 ]
 
@@ -27,3 +28,10 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+filterwarnings = [
+    # pydantic-ai's run_sync calls asyncio.get_event_loop() inside pydantic_graph; nothing
+    # in our code to fix, so silence exactly that warning from exactly that module.
+    "ignore:There is no current event loop:DeprecationWarning:pydantic_graph._utils",
+]

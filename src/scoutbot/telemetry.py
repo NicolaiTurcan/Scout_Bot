@@ -10,17 +10,17 @@ saved file without re-running anything.
 """
 import json
 from pathlib import Path
-from typing import TYPE_CHECKING, Optional, Union
+from typing import TYPE_CHECKING
 
 from . import config
 
 if TYPE_CHECKING:  # Imported for type hints only, to avoid an import cycle with the loop.
     from .agent.models import LoopStep
 
-PathLike = Union[str, Path]
+PathLike = str | Path
 
 
-def _resolve(log_path: Optional[PathLike]) -> Path:
+def _resolve(log_path: PathLike | None) -> Path:
     """Return ``log_path`` as a Path, falling back to the configured default."""
     return Path(log_path) if log_path else config.DEFAULT_LOG_PATH
 
@@ -45,11 +45,11 @@ def step_errored(step: "LoopStep") -> bool:
 
 
 def log_step(
-    ticket_id: Optional[str],
+    ticket_id: str | None,
     step_number: int,
     step: "LoopStep",
     duration_ms: float,
-    log_path: Optional[PathLike] = None,
+    log_path: PathLike | None = None,
 ) -> None:
     """Append one JSON line describing a single loop step.
 
@@ -74,7 +74,7 @@ def log_step(
         f.write(json.dumps(record) + "\n")
 
 
-def read_log(log_path: Optional[PathLike] = None) -> list:
+def read_log(log_path: PathLike | None = None) -> list:
     """Read every saved record back from the log file, oldest first.
 
     Args:

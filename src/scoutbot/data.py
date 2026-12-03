@@ -5,11 +5,10 @@ explicit path so tests and scripts can point at other files.
 """
 import json
 from pathlib import Path
-from typing import Optional, Union
 
 from . import config
 
-PathLike = Union[str, Path]
+PathLike = str | Path
 
 
 def _read_json(path: PathLike):
@@ -24,7 +23,7 @@ def _read_json(path: PathLike):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def load_customers(path: Optional[PathLike] = None) -> dict:
+def load_customers(path: PathLike | None = None) -> dict:
     """Load the mock customer database.
 
     Args:
@@ -37,7 +36,7 @@ def load_customers(path: Optional[PathLike] = None) -> dict:
     return _read_json(path or config.CUSTOMERS_PATH)
 
 
-def load_tickets(path: Optional[PathLike] = None) -> list:
+def load_tickets(path: PathLike | None = None) -> list:
     """Load the sample ticket batch.
 
     Args:
@@ -50,7 +49,7 @@ def load_tickets(path: Optional[PathLike] = None) -> list:
     return _read_json(path or config.TICKETS_PATH)
 
 
-def find_ticket(ticket_id: str, path: Optional[PathLike] = None) -> dict:
+def find_ticket(ticket_id: str, path: PathLike | None = None) -> dict:
     """Return a single sample ticket by id.
 
     Args:

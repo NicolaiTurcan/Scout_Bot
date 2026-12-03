@@ -8,6 +8,9 @@ module and break ``mock.patch("scoutbot.triage....")``-style patching.
 The model is reached through :func:`scoutbot.llm.get_client`; tests replace that single
 boundary to run offline (see ``tests/conftest.py``).
 """
+import anthropic
+from pydantic import ValidationError
+
 from . import config, llm
 from .schema import TicketTriage
 from .tools.triage import TRIAGE_TOOL
@@ -18,6 +21,10 @@ TRIAGE_SYSTEM_PROMPT = "You triage support tickets by calling triage_ticket exac
 class TriageError(RuntimeError):
     """Raised when the model's reply can't be turned into a valid TicketTriage, even after a
     retry. Failing loudly and specifically beats a silent, wrong guess."""
+
+
+#: Failures worth one retry: no tool call, a reply that fails the schema, an API error.
+RETRYABLE_ERRORS = (TriageError, ValidationError, anthropic.APIError)
 
 
 def _request_triage(ticket_text: str) -> TicketTriage:
@@ -52,9 +59,9 @@ def _request_triage(ticket_text: str) -> TicketTriage:
 def triage(ticket_text: str) -> TicketTriage:
     """Classify one support ticket.
 
-    Retry policy: retry once on any failure (malformed input, schema mismatch, no tool call),
-    then escalate by raising instead of silently guessing. A production version would likely
-    narrow the caught exceptions; they are kept broad here so the policy stays easy to read.
+    Retry policy: retry once on a model or API failure (schema mismatch, no tool call, API
+    error), then escalate by raising instead of silently guessing. Programming errors are not
+    retried; they propagate as-is.
 
     Args:
         ticket_text: The ticket text, optionally enriched with context such as the customer
@@ -69,8 +76,8 @@ def triage(ticket_text: str) -> TicketTriage:
     """
     try:
         return _request_triage(ticket_text)
-    except Exception:
+    except RETRYABLE_ERRORS:
         try:
             return _request_triage(ticket_text)
-        except Exception as exc:
+        except RETRYABLE_ERRORS as exc:
             raise TriageError(f"triage() failed twice for ticket: {ticket_text!r}") from exc

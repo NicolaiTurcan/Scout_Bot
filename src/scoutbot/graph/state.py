@@ -1,6 +1,6 @@
 """The LangGraph state schema for one ticket run."""
 import operator
-from typing import Annotated, Optional, TypedDict
+from typing import Annotated, TypedDict
 
 
 class TicketState(TypedDict):
@@ -27,7 +27,7 @@ class TicketState(TypedDict):
 
 
 def initial_state(
-    ticket_text: str, customer_id: str, ticket_id: Optional[str] = None
+    ticket_text: str, customer_id: str, ticket_id: str | None = None
 ) -> TicketState:
     """Build the starting state for one run.
 

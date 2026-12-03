@@ -1,14 +1,13 @@
 """Checkpointer factories for persisting graph runs across processes."""
 import sqlite3
 from pathlib import Path
-from typing import Optional, Union
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from .. import config
 
 
-def make_sqlite_saver(db_path: Optional[Union[str, Path]] = None) -> SqliteSaver:
+def make_sqlite_saver(db_path: str | Path | None = None) -> SqliteSaver:
     """Create a file-backed ``SqliteSaver`` checkpointer.
 
     The connection is opened with ``check_same_thread=False`` because LangGraph may touch

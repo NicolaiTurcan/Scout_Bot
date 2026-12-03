@@ -1,6 +1,5 @@
 """Data classes describing an agent loop run."""
 from dataclasses import dataclass, field
-from typing import Optional
 
 
 @dataclass
@@ -17,9 +16,9 @@ class LoopStep:
     """
 
     thought: str
-    action: Optional[str] = None
-    action_input: Optional[dict] = None
-    observation: Optional[dict] = None
+    action: str | None = None
+    action_input: dict | None = None
+    observation: dict | None = None
 
 
 @dataclass

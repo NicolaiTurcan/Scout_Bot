@@ -17,15 +17,22 @@ Design choices:
   :mod:`scoutbot.telemetry`); the default ``None`` writes nothing.
 - MCP is opt-in: pass ``mcp`` and the server's tools are offered next to the native ones and
   dispatched to that server; the default ``None`` leaves the API call unchanged.
+- Hooks are opt-in: every client tool call (native or MCP) runs through
+  :func:`scoutbot.hooks.run_hooked`, so pre-hooks can veto it and post-hooks record it.
+  ``issue_refund`` is offered only with a ``ledger`` and ``research_policy`` only with a
+  ``subagent``; with none of them the API call is the same as before.
 """
 import json
 import time
 from collections.abc import Sequence
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from .. import config, llm
+from ..hooks import Hooks, run_hooked
+from ..subagent import RESEARCH_TOOL
 from ..telemetry import PathLike, log_step
-from ..tools import CLIENT_TOOLS, SERVER_TOOLS
+from ..tools import CLIENT_TOOLS, ISSUE_REFUND_TOOL, SERVER_TOOLS
 from ..tools.escalation import ApproveFn
 from .dispatch import execute_client_tool
 from .models import AgentResult, LoopStep
@@ -39,7 +46,9 @@ from .prompts import (
 from .server_results import find_server_tool_result, summarize_server_tool_result
 
 if TYPE_CHECKING:
+    from ..ledger import Ledger
     from ..mcp_client import MCPToolProvider
+    from ..subagent import ResearchSubagent
 
 #: Default maximum number of model turns per ticket.
 MAX_STEPS = 6
@@ -145,6 +154,22 @@ def _elapsed_ms(start: float) -> float:
     return (time.perf_counter() - start) * 1000
 
 
+def _offered_tools(
+    mcp: "MCPToolProvider | None",
+    ledger: "Ledger | None",
+    subagent: "ResearchSubagent | None",
+) -> list[dict]:
+    """Return the tools for the API call; with no extras it is exactly :data:`ALL_TOOLS`."""
+    tools = list(ALL_TOOLS)
+    if ledger is not None:
+        tools.append(ISSUE_REFUND_TOOL)
+    if subagent is not None:
+        tools.append(RESEARCH_TOOL)
+    if mcp is not None:
+        tools.extend(mcp.tool_schemas())
+    return tools
+
+
 def run_agent_loop(
     ticket_text: str,
     customer_id: str,
@@ -153,6 +178,9 @@ def run_agent_loop(
     ticket_id: str | None = None,
     log_path: PathLike | None = None,
     mcp: "MCPToolProvider | None" = None,
+    hooks: Hooks | None = None,
+    ledger: "Ledger | None" = None,
+    subagent: "ResearchSubagent | None" = None,
 ) -> AgentResult:
     """Run the ReAct loop on one ticket.
 
@@ -168,13 +196,18 @@ def run_agent_loop(
         ticket_id: Ticket id recorded in the telemetry log.
         log_path: JSONL file to append one record per step to; ``None`` disables logging.
         mcp: Connected MCP tool provider whose tools are added to the native ones.
+        hooks: Pre/post hooks wrapped around every client tool call (e.g. ``refund_guard``,
+            ``audit_hook``); ``None`` runs tools unwrapped.
+        ledger: Refund ledger; offers ``issue_refund``, kept to once per refund key. Pass a
+            ``refund_guard`` in ``hooks`` too: the tool itself checks no policy.
+        subagent: Research subagent; offers ``research_policy``.
 
     Returns:
         The final answer, the full step trace, and whether the loop escalated.
     """
     messages: list[dict] = [{"role": "user", "content": ticket_message(ticket_text, customer_id)}]
     steps: list[LoopStep] = []
-    tools = ALL_TOOLS if mcp is None else [*ALL_TOOLS, *mcp.tool_schemas()]
+    tools = _offered_tools(mcp, ledger, subagent)
 
     for _ in range(max_steps):
         turn_start = time.perf_counter()
@@ -197,7 +230,20 @@ def run_agent_loop(
             return AgentResult(final_answer=thought, steps=steps)
 
         tool_use = client_tool_uses[0]
-        observation = execute_client_tool(tool_use.name, tool_use.input, approve_fn, mcp)
+        observation = run_hooked(
+            tool_use.name,
+            tool_use.input,
+            partial(
+                execute_client_tool,
+                tool_use.name,
+                tool_use.input,
+                approve_fn,
+                mcp,
+                ledger,
+                subagent,
+            ),
+            hooks,
+        )
         new_steps.append(
             LoopStep(
                 thought=thought,

@@ -17,8 +17,8 @@ ScoutBot offers two ways to process a ticket:
 | Control flow | Fixed, explicit graph | The model decides the next step |
 | Model calls | Triage, 1-3 search-query writes, one streamed grounded draft | Up to `max_steps` turns (default 6) |
 | Human in the loop | Pauses on `interrupt()` for high-priority tickets and resumes later, even from another process | `escalate_to_human` tool asks for y/n approval |
-| Tools | Customer lookup + triage | Customer lookup, triage, escalation, `web_fetch`, `code_execution`, plus any tool from a connected MCP server |
-| Entry point | `run_graph.py`, `resume_demo.py` | `main.py`, `run_mcp.py` |
+| Tools | Customer lookup + triage | Customer lookup, triage, escalation, `web_fetch`, `code_execution`, plus optional `issue_refund` (guarded), `research_policy` (subagent) and any tool from a connected MCP server |
+| Entry point | `run_graph.py`, `resume_demo.py` | `main.py`, `run_mcp.py`, `run_hooks.py` |
 
 Use case diagram: [docs/use_cases.md](docs/use_cases.md).
 
@@ -75,6 +75,12 @@ gives a final answer. If it hits the step cap, the ticket is escalated automatic
 - **MCP tools** (run by a separate server, optional): pass `mcp=` an `MCPToolProvider` and the
   server's tools are offered next to the native ones; calls to them are forwarded to the
   server. See [MCP tools](#7-mcp-tools-from-a-separate-server).
+- **Hooks** (optional): pass `hooks=` and every client tool call runs through pre-hooks
+  (which can veto it) and post-hooks (which record it). With `ledger=` the loop also offers
+  `issue_refund`, guarded by `refund_guard`. See
+  [Hooks](#8-hooks-a-guarded-refund-and-an-audit-trail).
+- **Research subagent** (optional): pass `subagent=` and the loop offers `research_policy`,
+  which returns a validated `ResearchResult`. See [Subagent](#9-a-research-subagent).
 - **Telemetry** (optional): every step can be appended to a JSONL log (ticket, step number,
   tool, duration, error flag) and analysed afterwards without re-running anything.
 
@@ -328,6 +334,76 @@ result = run_agent_loop("Where is order ORD-1001?", customer_id="1001", mcp=mcp)
 Without `mcp`, `run_agent_loop` sends the same tools as before, and an MCP tool name is an
 unknown tool.
 
+### 8. Hooks: a guarded refund and an audit trail
+
+`issue_refund` is ScoutBot's first tool with a real-world effect: it moves money. The tool
+and its guard have separate jobs:
+
+- **`issue_refund`** (`tools/refund.py`) owns the effect and its idempotency. It records
+  `refund_key(customer_id, amount)` in a `Ledger` (`ledger.py`, DuckDB) and a repeat call is a
+  no-op that reports `skipped`. It checks no policy, so on its own it is not safe to offer.
+- **`refund_guard`** (`hooks.py`) is a pre-hook that owns policy and approval. It ignores every
+  other tool. For a refund it reads the customer record, applies the refund table in
+  `policy.py` (repeat refunder or EUR 500+ → billing manager, EUR 50+ → support lead) and,
+  when a human is needed, calls `approve_fn(reason)`. No approval → the call is blocked with
+  `{"blocked": true, "reason": ...}` and the tool never runs. Unknown customers are blocked.
+- **`audit_hook`** is a post-hook that appends `{tool, args, observation}` for every call,
+  blocked ones included. It only records.
+- **`run_hooked(name, args, execute, hooks)`** runs the pre-hooks (the first dict vetoes),
+  then the tool, then every post-hook with the final observation.
+
+```bash
+uv run python run_hooks.py   # offline, no API key
+```
+
+It shows four cases: a small refund that runs untouched, a large refund blocked by the
+approver, the same refund approved and paid, and that refund issued again and skipped by the
+ledger; then the audit trail and the ledger.
+
+```python
+from scoutbot import Hooks, Ledger, audit_hook, look_up_customer, refund_guard, run_agent_loop
+
+trail = []
+hooks = Hooks(pre=[refund_guard(look_up_customer, approve_fn=lambda reason: False)],
+              post=[audit_hook(trail)])
+result = run_agent_loop("Please refund my EUR 900 order", customer_id="1001",
+                        hooks=hooks, ledger=Ledger.at("ledger.duckdb"))
+```
+
+`issue_refund` is offered only when a `ledger` is passed. Hooks wrap native and MCP tools
+alike; server tools (`web_fetch`, `code_execution`) run at Anthropic and cannot be hooked.
+
+### 9. A research subagent
+
+`ResearchSubagent` (`subagent.py`) answers one policy question and returns a
+`ResearchResult` (Pydantic: `answer`, `sources`, `confidence` in 0..1). The parent depends on
+that shape, never on the steps. The knowledge base and the synthesis step are injected; the
+default synthesis is offline. Output that does not validate raises `SubagentContractError`;
+inside the loop it becomes an `{"error": ...}` observation, so an off-contract result never
+reaches the model.
+
+```bash
+uv run python run_subagent.py   # no API key; uses knowledge.duckdb
+```
+
+Pass `subagent=ResearchSubagent(kb)` to `run_agent_loop` to offer the `research_policy` tool.
+
+### 10. Type-safe triage with Pydantic AI
+
+`typed_agent.py` produces the same `TicketTriage` as `classifier.triage`, without the
+hand-written plumbing: `Agent(output_type=TicketTriage, retries=1)` derives the schema,
+makes the model produce it, validates it and retries once.
+
+- **No bound model at import**, so `import scoutbot` needs no API key. The real model is
+  built by `anthropic_model()` at call time; `typed_triage(text, model=...)` accepts a fake.
+- **Output validators** check what the type cannot: `suggested_owner` must be one team handle
+  (`billing-team`, not a sentence), and a billing ticket may not go to `technical-team`.
+  A violation raises `ModelRetry`, which re-prompts the model within the same retry budget.
+
+```bash
+uv run python run_typed.py   # real API calls: triage every sample ticket
+```
+
 ## Observability
 
 The ticket workflow (`run_graph.py`, `resume_demo.py`) is traced with
@@ -415,6 +491,12 @@ a raising tool and a dead connection as `{"error": ...}`; `tests/test_loop_mcp.p
 loop offering MCP tools, dispatching them to the provider, and treating them as unknown
 without one.
 
+`tests/test_hooks.py` covers `run_hooked`, `refund_guard`, `audit_hook`, refund idempotency
+with an in-memory ledger, and the loop blocking a refund. `tests/test_subagent.py` covers the
+subagent contract and the `research_policy` wiring. `tests/test_typed_agent.py` drives the
+Pydantic AI agent only with `TestModel` / `FunctionModel` and sets
+`pydantic_ai.models.ALLOW_MODEL_REQUESTS = False`, so a real model request raises.
+
 ## Project structure
 
 ```
@@ -430,6 +512,9 @@ without one.
 ├── order_status_server.py # separate MCP server: get_order_status over stdio or HTTP
 ├── run_mcp.py             # demo: the agent loop calling the MCP tool (stdio subprocess)
 ├── run_mcp_http.py        # demo: the same over HTTP, plus a --check availability test
+├── run_hooks.py           # demo: guarded, idempotent refunds + audit trail (offline)
+├── run_subagent.py        # demo: research subagent returning ResearchResults (offline)
+├── run_typed.py           # demo: Pydantic AI triage over the sample tickets
 ├── mock_orders.json       # orders served by the MCP server
 ├── docs/use_cases.md      # use case diagram (Mermaid)
 ├── docker-compose.yml     # local Jaeger v2 (OTLP in, web UI out)
@@ -447,7 +532,12 @@ without one.
 │   ├── knowledge.py       # retrieval: chunking, cosine, embedder factory, SQLite vector store
 │   ├── duckdb_store.py    # DuckDB vector store with incremental indexing (used by the graph)
 │   ├── mcp_client.py      # MCPToolProvider: MCP tools as Anthropic tools, stdio/HTTP/in-memory
-│   ├── tools/             # customer lookup, escalation, triage tool, server tools
+│   ├── policy.py          # refund approval table (who must approve)
+│   ├── ledger.py          # DuckDB ledger of side effects already performed
+│   ├── hooks.py           # run_hooked, refund_guard (pre-hook), audit_hook (post-hook)
+│   ├── subagent.py        # ResearchSubagent + ResearchResult contract
+│   ├── typed_agent.py     # Pydantic AI triage agent with output validators
+│   ├── tools/             # customer lookup, escalation, triage, refund, server tools
 │   ├── agent/             # ReAct loop: models, prompts, dispatch, server results, loop
 │   └── graph/             # LangGraph workflow: state, nodes, builder, checkpoint
 └── tests/                 # offline pytest suite

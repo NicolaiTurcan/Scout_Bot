@@ -2,6 +2,7 @@
 from types import SimpleNamespace
 
 from fakes import bash_result_block, text_block, web_fetch_result_block
+
 from scoutbot.agent.dispatch import execute_client_tool
 from scoutbot.agent.server_results import (
     STDOUT_PREVIEW_CHARS,

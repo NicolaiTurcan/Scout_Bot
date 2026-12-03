@@ -7,7 +7,12 @@ Usage:
 from dotenv import load_dotenv
 
 from scoutbot import build_ticket_graph, config, initial_state
-from scoutbot.knowledge import LOW_CONFIDENCE, KnowledgeBase, fastembed_embedder, load_corpus
+from scoutbot.knowledge import (
+    LOW_CONFIDENCE,
+    KnowledgeBase,
+    fastembed_embedder,
+    load_corpus,
+)
 
 #: (ticket id, customer id, ticket text). The last one is not covered by knowledge_base/.
 TICKETS = [

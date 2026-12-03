@@ -3,7 +3,7 @@
 A plain confirm prompt stands in for a real approval workflow (human-in-the-loop gate).
 The escalation never takes effect without an explicit approval.
 """
-from typing import Callable, Optional
+from collections.abc import Callable
 
 #: Signature of an approval callback: receives the reason, returns ``True`` to approve.
 ApproveFn = Callable[[str], bool]
@@ -38,7 +38,7 @@ def prompt_for_approval(reason: str) -> bool:
     return answer.strip().lower().startswith("y")
 
 
-def escalate_to_human(reason: str, approve_fn: Optional[ApproveFn] = None) -> dict:
+def escalate_to_human(reason: str, approve_fn: ApproveFn | None = None) -> dict:
     """Escalate a ticket to the human support queue, but only if approved.
 
     Args:
